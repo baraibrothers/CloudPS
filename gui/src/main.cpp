@@ -195,6 +195,9 @@ int real_main(int argc, char *argv[])
 	QCommandLineOption opengl_option("opengl", "Switch the renderer to OpenGL from now on, for systems where Vulkan shows a blank window or crashes (switch back under Settings > Video > Renderer Backend).");
 	parser.addOption(opengl_option);
 
+	QCommandLineOption session_server_option("session-server", "Managed session-server base URL (owns PS5 credentials and Tailscale auth keys).", "url");
+	parser.addOption(session_server_option);
+
 	parser.process(app);
 	QStringList args = parser.positionalArguments();
 
@@ -214,6 +217,13 @@ int real_main(int argc, char *argv[])
 		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
 		active_settings->SetRenderBackend(RenderBackend::OpenGL);
 		active_settings->SetVulkanStartupPending(false);
+		active_settings->Sync();
+	}
+
+	if(parser.isSet(session_server_option))
+	{
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		active_settings->SetSessionServerUrl(parser.value(session_server_option));
 		active_settings->Sync();
 	}
 

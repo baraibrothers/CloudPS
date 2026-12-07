@@ -393,6 +393,17 @@ class Settings : public QObject
 		RegisteredHost GetAutoConnectHost() const;
 		void SetAutoConnectHost(const QByteArray &mac);
 
+		/** Managed session-server base URL (e.g. http://192.168.1.7:8080). Empty disables managed mode. */
+		QString GetSessionServerUrl() const;
+		void SetSessionServerUrl(const QString &url);
+		/** Device identity only — never PS5 secrets. */
+		QString GetSessionDeviceId() const;
+		void SetSessionDeviceId(const QString &id);
+		QString GetSessionDeviceToken() const;
+		void SetSessionDeviceToken(const QString &token);
+		QString GetSessionSystemUsername() const;
+		void SetSessionSystemUsername(const QString &username);
+
 		int GetAudioVolume() const;
 		void SetAudioVolume(int volume);
 

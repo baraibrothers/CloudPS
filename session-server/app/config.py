@@ -1,0 +1,37 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "chiaki-session-server"
+    database_url: str = "sqlite:////data/session.db"
+    admin_password: str = "changeme"
+    admin_session_secret: str = "change-this-session-secret"
+    session_default_minutes: int = 60
+    heartbeat_interval_sec: int = 15
+    heartbeat_grace_sec: int = 90
+    sweeper_interval_sec: int = 15
+    tailscale_api_key: str = ""
+    tailscale_tailnet: str = "-"
+    tailscale_tag: str = "tag:chiaki-session"
+    tailscale_mock: bool = False
+    public_base_url: str = "http://192.168.1.7:18080"
+    cors_origins: str = "*"
+    # ps5-capture service (ActRemoteLink wrapper) — Chromebox host port 18082
+    capture_url: str = "http://192.168.1.7:18082"
+    ps5_lan_host: str = "192.168.1.21"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+def ensure_data_dir(database_url: str) -> None:
+    if database_url.startswith("sqlite:///"):
+        path = database_url.replace("sqlite:///", "", 1)
+        Path(path).parent.mkdir(parents=True, exist_ok=True)

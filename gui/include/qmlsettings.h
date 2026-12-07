@@ -63,6 +63,8 @@ class QmlSettings : public QObject
     Q_PROPERTY(float sZoomFactor READ sZoomFactor WRITE setSZoomFactor NOTIFY sZoomFactorChanged)
     Q_PROPERTY(int packetLossReportedMax READ packetLossReportedMax WRITE setPacketLossReportedMax NOTIFY packetLossReportedMaxChanged)
     Q_PROPERTY(QString autoConnectMac READ autoConnectMac WRITE setAutoConnectMac NOTIFY autoConnectMacChanged)
+    Q_PROPERTY(QString sessionServerUrl READ sessionServerUrl WRITE setSessionServerUrl NOTIFY sessionServerUrlChanged)
+    Q_PROPERTY(QString sessionSystemUsername READ sessionSystemUsername NOTIFY sessionSystemUsernameChanged)
     Q_PROPERTY(bool allowJoystickBackgroundEvents READ allowJoystickBackgroundEvents WRITE setAllowJoystickBackgroundEvents NOTIFY allowJoystickBackgroundEventsChanged)
     Q_PROPERTY(QString logDirectory READ logDirectory CONSTANT)
     Q_PROPERTY(QStringList availableDecoders READ availableDecoders CONSTANT)
@@ -322,6 +324,9 @@ public:
 
     QString autoConnectMac() const;
     void setAutoConnectMac(const QString &mac);
+    QString sessionServerUrl() const;
+    void setSessionServerUrl(const QString &url);
+    QString sessionSystemUsername() const;
 
     uint wifiDroppedNotif() const;
     void setWifiDroppedNotif(uint percent);
@@ -674,6 +679,8 @@ signals:
     void videoPresetChanged();
     void rendererBackendChanged();
     void autoConnectMacChanged();
+    void sessionServerUrlChanged();
+    void sessionSystemUsernameChanged();
     void audioDevicesChanged();
     void registeredHostsChanged();
     void psnAuthTokenChanged();

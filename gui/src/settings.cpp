@@ -803,6 +803,46 @@ void Settings::SetAutoConnectHost(const QByteArray &mac)
 	settings.setValue("settings/auto_connect_mac", mac);
 }
 
+QString Settings::GetSessionServerUrl() const
+{
+	return settings.value("settings/session_server_url").toString().trimmed();
+}
+
+void Settings::SetSessionServerUrl(const QString &url)
+{
+	settings.setValue("settings/session_server_url", url.trimmed());
+}
+
+QString Settings::GetSessionDeviceId() const
+{
+	return settings.value("settings/session_device_id").toString();
+}
+
+void Settings::SetSessionDeviceId(const QString &id)
+{
+	settings.setValue("settings/session_device_id", id);
+}
+
+QString Settings::GetSessionDeviceToken() const
+{
+	return settings.value("settings/session_device_token").toString();
+}
+
+void Settings::SetSessionDeviceToken(const QString &token)
+{
+	settings.setValue("settings/session_device_token", token);
+}
+
+QString Settings::GetSessionSystemUsername() const
+{
+	return settings.value("settings/session_system_username").toString();
+}
+
+void Settings::SetSessionSystemUsername(const QString &username)
+{
+	settings.setValue("settings/session_system_username", username);
+}
+
 QString Settings::GetHardwareDecoder() const
 {
 	return settings.value("settings/hw_decoder", "auto").toString();

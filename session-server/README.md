@@ -1,0 +1,44 @@
+# Chiaki Session Server
+
+Dockerized FastAPI service that owns PS5 credentials, issues Tailscale auth keys, and enforces timed leases for Chiaki-ng clients.
+
+## Quick start (local)
+
+```bash
+cd session-server
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+export TAILSCALE_MOCK=true ADMIN_PASSWORD=changeme DATABASE_URL=sqlite:///./session.db
+uvicorn app.main:app --reload --port 8080
+pytest
+```
+
+## Docker / Portainer
+
+```bash
+cp .env.example .env   # set ADMIN_PASSWORD, TAILSCALE_API_KEY, TAILSCALE_TAILNET
+docker compose up -d --build
+curl http://127.0.0.1:8080/health
+```
+
+Admin UI (Chromebox publish port): `http://<host>:18080/`
+
+## Deploy to Chromebox
+
+From repo root (password never committed — use SSH key or `CHROMEBOX_SSH_PASS` locally):
+
+```powershell
+.\scripts\deploy-session-server.ps1
+```
+
+See [`scripts/setup-chromebox-ssh.md`](../scripts/setup-chromebox-ssh.md).
+
+## Client
+
+```text
+chiaki-ng.exe --session-server http://192.168.1.7:18080
+chiaki-ng.exe --opengl --session-server http://192.168.1.7:18080
+```
+
+PS5 secrets stay on the server. Clients only persist device token + assigned `system_username`.

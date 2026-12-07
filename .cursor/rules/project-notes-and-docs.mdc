@@ -1,0 +1,32 @@
+---
+description: Read project docs/notes before development; record all feature work in notes/
+alwaysApply: true
+---
+
+# Project docs + notes discipline
+
+## Before any development
+
+1. Read project markdown **before** coding, planning, or changing architecture:
+   - `notes/**/*.md` (especially `notes/FEATURES.md` and `notes/README.md`)
+   - `docs/**/*.md`
+   - Root `README.md` / `README*.md` if present
+   - `chiaki-stack/**/*.md`, `session-server/**/*.md`
+   - Any other first-party `*.md` under the repo root areas above
+2. Do **not** treat `third-party/`, `vcpkg/`, `libplacebo/`, `deps/`, or vendored submodule docs as required pre-reads unless the task touches that dependency.
+3. Prefer notes + `docs/setup/` over guessing ports, stack names, script paths, or deploy flow.
+
+## While / after development
+
+1. Record relevant work in `notes/`:
+   - New or changed features → append dated entry in `notes/FEATURES.md`
+   - Decisions, gotchas, paths, commands → `notes/SESSION-LOG.md` or a focused note under `notes/`
+2. Feature entries must include: what changed, why, key paths/commands, and any follow-ups.
+3. Keep existing docs accurate when workflows/architecture change (`docs/`, stack READMEs) — notes do not replace those; notes capture the running project memory.
+4. Never put secrets, passwords, Tailscale keys, or PS5 credentials in notes or markdown.
+
+## Notes layout
+
+- `notes/README.md` — index of notes
+- `notes/FEATURES.md` — feature changelog (append-only)
+- `notes/SESSION-LOG.md` — session decisions / ops notes

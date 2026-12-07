@@ -1,0 +1,80 @@
+# Portainer stack name: chiaki-ps5
+# All containers for this PS5 session job live here.
+name: chiaki-ps5
+
+services:
+  session-server:
+    build:
+      # Assembled on Chromebox at /opt/chiaki-ps5/session-server by push-chiaki-stack
+      context: ./session-server
+      network: host
+    image: chiaki-session-server:latest
+    container_name: chiaki-session-server
+    restart: unless-stopped
+    ports:
+      - "18080:8080"
+    environment:
+      DATABASE_URL: sqlite:////data/session.db
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-change-this-session-secret}
+      SESSION_DEFAULT_MINUTES: ${SESSION_DEFAULT_MINUTES:-60}
+      TAILSCALE_API_KEY: ${TAILSCALE_API_KEY:-}
+      TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
+      TAILSCALE_TAG: ${TAILSCALE_TAG:-tag:chiaki-session}
+      TAILSCALE_MOCK: ${TAILSCALE_MOCK:-false}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.7:18080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      CAPTURE_URL: ${CAPTURE_URL:-http://192.168.1.7:18082}
+      PS5_LAN_HOST: ${PS5_LAN_HOST:-192.168.1.21}
+    volumes:
+      - session-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - chiaki-net
+
+  # Serves the shareable Windows client zip / launchers for other PCs.
+  client-dist:
+    image: nginx:alpine
+    container_name: chiaki-client-dist
+    restart: unless-stopped
+    ports:
+      - "18081:80"
+    volumes:
+      - ./client-files:/usr/share/nginx/html:ro
+    networks:
+      - chiaki-net
+    depends_on:
+      - session-server
+
+  # ActRemoteLink capture: talk to PS5 payload loader/agent on the LAN.
+  # host networking required for :9021 / :31337 to the console.
+  ps5-capture:
+    build:
+      context: ./auto_capture
+    image: chiaki-ps5-capture:latest
+    container_name: chiaki-ps5-capture
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PS5_HOST: ${PS5_HOST:-192.168.1.21}
+      LOADER_PORT: ${LOADER_PORT:-9021}
+      AGENT_PORT: ${AGENT_PORT:-31337}
+      CAPTURE_PORT: "18082"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18082/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  session-data:
+
+networks:
+  chiaki-net:
+    name: chiaki-ps5-net

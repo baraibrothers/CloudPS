@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class LeaseStatus(str, enum.Enum):
+    pending = "pending"
+    active = "active"
+    ended = "ended"
+    revoked = "revoked"
+    expired = "expired"
+
+
+class Device(Base):
+    __tablename__ = "devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    system_username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    label: Mapped[str] = mapped_column(String(128), default="")
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    leases: Mapped[list[Lease]] = relationship(back_populates="device")
+
+
+class ConsoleConfig(Base):
+    __tablename__ = "console_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    nickname: Mapped[str] = mapped_column(String(128), default="PS5")
+    host: Mapped[str] = mapped_column(String(255), default="")
+    target: Mapped[int] = mapped_column(Integer, default=1000100)  # CHIAKI_TARGET_PS5_1
+    rp_regist_key: Mapped[str] = mapped_column(Text, default="")
+    rp_key: Mapped[str] = mapped_column(Text, default="")  # morning / rp_key base64 or hex
+    pin: Mapped[str] = mapped_column(String(16), default="")
+    account_id: Mapped[str] = mapped_column(String(64), default="")  # Chiaki PSN account id (base64)
+    default_lease_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Lease(Base):
+    __tablename__ = "leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), nullable=False)
+    status: Mapped[LeaseStatus] = mapped_column(Enum(LeaseStatus), default=LeaseStatus.active)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    assigned_hostname: Mapped[str] = mapped_column(String(128), default="")
+    tailscale_auth_key_id: Mapped[str] = mapped_column(String(128), default="")
+    tailscale_node_id: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    device: Mapped[Device] = relationship(back_populates="leases")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

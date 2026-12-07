@@ -5,6 +5,7 @@
 #include "qmlmainwindow.h"
 #include "qmlcontroller.h"
 #include "qmlsettings.h"
+#include "sessionserverclient.h"
 
 #include <QObject>
 #include <QMutex>
@@ -93,6 +94,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool controllerMappingInProgress READ controllerMappingInProgress NOTIFY controllerMappingInProgressChanged)
     Q_PROPERTY(bool controllerMappingAltered READ controllerMappingAltered NOTIFY controllerMappingAlteredChanged)
     Q_PROPERTY(bool enableAnalogStickMapping READ enableAnalogStickMapping WRITE setEnableAnalogStickMapping NOTIFY enableAnalogStickMappingChanged)
+    Q_PROPERTY(bool managedSessionEnabled READ managedSessionEnabled CONSTANT)
+    Q_PROPERTY(SessionServerClient* sessionServer READ sessionServer CONSTANT)
 
 public:
 
@@ -195,6 +198,10 @@ public:
     Q_INVOKABLE bool checkPsnRedirectURL(const QUrl &url) const;
     Q_INVOKABLE bool handlePsnLoginRedirect(const QUrl &url);
     Q_INVOKABLE void stopAutoConnect();
+    Q_INVOKABLE void startManagedSession();
+    Q_INVOKABLE void cancelManagedSession();
+    bool managedSessionEnabled() const;
+    SessionServerClient *sessionServer() const { return session_server; }
     Q_INVOKABLE void setConsolePin(int index, QString console_pin);
     Q_INVOKABLE QString openPsnLink();
     Q_INVOKABLE QString openPlaceboOptionsLink();
@@ -241,6 +248,7 @@ signals:
     void wakeupStartInitiated();
     void wakeupStartFailed();
     void windowTypeUpdated(WindowType type);
+    void managedSessionRequested();
 
     void error(const QString &title, const QString &text);
     void sessionError(const QString &title, const QString &text);
@@ -335,6 +343,8 @@ private:
     QString auto_connect_nickname = "";
     QString wakeup_nickname = "";
     bool wakeup_start = false;
+    SessionServerClient *session_server = nullptr;
+    bool managed_session_active = false;
     QMap<QString, PsnHost> psn_hosts = {};
     QMap<QString, PsnHost> psn_nickname_hosts = {};
 #ifdef CHIAKI_HAVE_WEBENGINE

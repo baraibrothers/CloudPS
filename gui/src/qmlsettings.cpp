@@ -710,6 +710,22 @@ void QmlSettings::setAutoConnectMac(const QString &mac)
     emit autoConnectMacChanged();
 }
 
+QString QmlSettings::sessionServerUrl() const
+{
+    return settings->GetSessionServerUrl();
+}
+
+void QmlSettings::setSessionServerUrl(const QString &url)
+{
+    settings->SetSessionServerUrl(url);
+    emit sessionServerUrlChanged();
+}
+
+QString QmlSettings::sessionSystemUsername() const
+{
+    return settings->GetSessionSystemUsername();
+}
+
 uint QmlSettings::wifiDroppedNotif() const
 {
     return settings->GetWifiDroppedNotif();

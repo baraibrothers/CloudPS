@@ -1,0 +1,35 @@
+# Prefer the unified Portainer stack in ../chiaki-stack (project name: chiaki-ps5).
+# This file remains for standalone/local debugging of session-server only.
+services:
+  session-server:
+    build:
+      context: .
+      network: host
+    image: chiaki-session-server:latest
+    container_name: chiaki-session-server
+    restart: unless-stopped
+    ports:
+      # Host 8080 is often taken on the Chromebox; publish on 18080.
+      - "18080:8080"
+    environment:
+      DATABASE_URL: sqlite:////data/session.db
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-change-this-session-secret}
+      SESSION_DEFAULT_MINUTES: ${SESSION_DEFAULT_MINUTES:-60}
+      TAILSCALE_API_KEY: ${TAILSCALE_API_KEY:-}
+      TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
+      TAILSCALE_TAG: ${TAILSCALE_TAG:-tag:chiaki-session}
+      TAILSCALE_MOCK: ${TAILSCALE_MOCK:-false}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.7:18080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    volumes:
+      - session-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  session-data:

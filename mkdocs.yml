@@ -10,6 +10,9 @@ nav:
     - Configuration: setup/configuration.md
     - Remote Connection: setup/remoteconnection.md
     - Automation: setup/automation.md
+    - Managed Sessions: setup/managed-session.md
+    - Managed Session Checklist: setup/managed-session-checklist.md
+    - Share EXE and Deploy Stack: setup/share-and-deploy.md
     - Game (Mode) Time: setup/steaming.md
     - Controller Options: setup/controlling.md
   - Updates:

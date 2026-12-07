@@ -41,6 +41,10 @@ set(SOURCE_FILES
 	src/psntoken.cpp
 	include/jsonrequester.h
 	src/jsonrequester.cpp
+	include/sessionserverclient.h
+	src/sessionserverclient.cpp
+	include/tailscalecontroller.h
+	src/tailscalecontroller.cpp
 	src/qml/qml.qrc
 	include/qmlmainwindow.h
 	src/qmlmainwindow.cpp

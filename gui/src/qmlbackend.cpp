@@ -348,6 +348,32 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(this, &QmlBackend::controllersChanged, this, &QmlBackend::updateControllerMappings);
     auto_connect_mac = settings->GetAutoConnectHost().GetServerMAC();
     auto_connect_nickname = settings->GetAutoConnectHost().GetServerNickname();
+    session_server = new SessionServerClient(settings, this);
+    qmlRegisterUncreatableType<SessionServerClient>(uri, 1, 0, "ChiakiSessionServer", {});
+    connect(session_server, &SessionServerClient::sessionReady, this, [this](const StreamSessionConnectInfo &info) {
+        managed_session_active = true;
+        createSession(info);
+    });
+    connect(session_server, &SessionServerClient::leaseExpired, this, [this]() {
+        emit error(tr("Session time expired"), tr("Your allotted PS5 session time has ended."));
+        if(session)
+            stopSession(false);
+        managed_session_active = false;
+    });
+    connect(session_server, &SessionServerClient::leaseRevoked, this, [this]() {
+        emit error(tr("Session revoked"), tr("The session was ended by the server admin."));
+        if(session)
+            stopSession(false);
+        managed_session_active = false;
+    });
+    connect(session_server, &SessionServerClient::timeReminder, this, [this](int minutesLeft) {
+        emit error(
+            tr("Session time ending"),
+            tr("About %1 min left. Contact admin if you need more time.").arg(minutesLeft));
+    });
+    connect(session_server, &SessionServerClient::fatalError, this, [this](const QString &title, const QString &text) {
+        emit error(title, text);
+    });
     psn_auto_connect_timer = new QTimer(this);
     psn_auto_connect_timer->setSingleShot(true);
     psn_reconnect_tries = 0;
@@ -544,6 +570,12 @@ void QmlBackend::teardownSession()
     // 3) Safe now: schedule the deferred delete and drop the member.
     session->deleteLater();
     session = nullptr;
+
+    if(managed_session_active && session_server)
+    {
+        session_server->cleanupLease(true);
+        managed_session_active = false;
+    }
 }
 
 QmlMainWindow *QmlBackend::qmlWindow() const
@@ -1739,6 +1771,28 @@ void QmlBackend::stopAutoConnect()
         }
     }
     emit autoConnectChanged();
+}
+
+bool QmlBackend::managedSessionEnabled() const
+{
+    return session_server && session_server->configured();
+}
+
+void QmlBackend::startManagedSession()
+{
+    if(!session_server || !session_server->configured())
+        return;
+    emit managedSessionRequested();
+    session_server->start();
+}
+
+void QmlBackend::cancelManagedSession()
+{
+    if(session_server)
+        session_server->cancel();
+    if(session && managed_session_active)
+        stopSession(false);
+    managed_session_active = false;
 }
 
 QmlBackend::DisplayServer QmlBackend::displayServerAt(int index) const

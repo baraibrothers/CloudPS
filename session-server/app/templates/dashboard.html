@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta http-equiv="refresh" content="15"/>
+  <title>Chiaki Session Dashboard</title>
+  <style>
+    :root { color-scheme: light; --bg:#0f1419; --card:#1a2332; --text:#e7eef8; --muted:#9bb0c7; --accent:#3d9cf0; --ok:#3ecf8e; --danger:#e85d5d; --line:#2c3c52; }
+    body { margin:0; font-family:Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; border-bottom:1px solid var(--line); }
+    main { padding:1.25rem; display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem 1.1rem; }
+    h1,h2 { margin:0 0 .75rem; font-size:1.1rem; }
+    .muted { color:var(--muted); font-size:.9rem; }
+    .pill { display:inline-block; padding:.2rem .55rem; border-radius:999px; background:#243447; font-size:.8rem; }
+    .pill.ok { background:#163528; color:var(--ok); }
+    .pill.busy { background:#3a1d1d; color:#ffb4b4; }
+    label { display:block; font-size:.8rem; color:var(--muted); margin:.55rem 0 .2rem; }
+    input,select { width:100%; box-sizing:border-box; padding:.55rem .65rem; border-radius:8px; border:1px solid var(--line); background:#111827; color:var(--text); }
+    button,.btn { margin-top:.6rem; margin-right:.4rem; padding:.45rem .8rem; border:0; border-radius:8px; background:var(--accent); color:#041018; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+    button.danger { background:var(--danger); color:#fff; }
+    table { width:100%; border-collapse:collapse; font-size:.85rem; }
+    th,td { text-align:left; padding:.4rem .2rem; border-bottom:1px solid var(--line); }
+    .wide { grid-column:1 / -1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>Chiaki Session Control</strong>
+      <div class="muted">Auto-refresh every 15s</div>
+    </div>
+    <form method="post" action="/logout"><button type="submit">Logout</button></form>
+  </header>
+  <main>
+    <section class="card">
+      <h2>Active lease</h2>
+      {% if lease %}
+        <span class="pill busy">BUSY</span>
+        <p><strong>{{ lease.system_username }}</strong></p>
+        <p class="muted">Ends at {{ lease.ends_at }} · {{ lease.seconds_remaining }}s left</p>
+        <p class="muted">Lease {{ lease.lease_id }}</p>
+        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:inline">
+          <input type="hidden" name="extra_minutes" value="15"/>
+          <button type="submit">+15 min</button>
+        </form>
+        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:inline">
+          <input type="hidden" name="extra_minutes" value="30"/>
+          <button type="submit">+30 min</button>
+        </form>
+        <form method="post" action="/leases/{{ lease.lease_id }}/revoke" style="display:inline" onsubmit="return confirm('Revoke this session?')">
+          <button class="danger" type="submit">Revoke</button>
+        </form>
+      {% else %}
+        <span class="pill ok">FREE</span>
+        <p class="muted">No active PS5 session.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>PS5 console config</h2>
+      <p class="muted">Secrets stay on the server. Leave key fields blank to keep existing values.</p>
+      <form method="post" action="/console">
+        <label>Nickname</label>
+        <input name="nickname" value="{{ console.nickname }}"/>
+        <label>Host / IP (Tailscale-routable)</label>
+        <input name="host" value="{{ console.host }}" required/>
+        <label>Target (PS5=1000100)</label>
+        <input name="target" type="number" value="{{ console.target }}"/>
+        <label>rp_regist_key</label>
+        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required{% endif %}"/>
+        <label>rp_key / morning</label>
+        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required{% endif %}"/>
+        <label>Login PIN (optional)</label>
+        <input name="pin" value="{{ console.pin }}"/>
+        <label>Default lease minutes</label>
+        <input name="default_lease_minutes" type="number" min="1" value="{{ console.default_lease_minutes }}"/>
+        <button type="submit">Save console</button>
+      </form>
+    </section>
+
+    <section class="card wide">
+      <h2>Devices</h2>
+      <table>
+        <thead><tr><th>Username</th><th>Label</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+        {% for d in devices %}
+          <tr>
+            <td>{{ d.system_username }}</td>
+            <td>{{ d.label }}</td>
+            <td>{% if d.revoked %}<span class="pill busy">revoked</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
+            <td>
+              {% if not d.revoked %}
+              <form method="post" action="/devices/{{ d.id }}/revoke" onsubmit="return confirm('Revoke device {{ d.system_username }}?')">
+                <button class="danger" type="submit">Revoke</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="muted">No devices registered yet.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card wide">
+      <h2>Audit log</h2>
+      <table>
+        <thead><tr><th>When</th><th>Action</th><th>Actor</th><th>Detail</th></tr></thead>
+        <tbody>
+        {% for a in audits %}
+          <tr>
+            <td>{{ a.created_at }}</td>
+            <td>{{ a.action }}</td>
+            <td>{{ a.actor }}</td>
+            <td>{{ a.detail }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="muted">No events yet.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

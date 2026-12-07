@@ -242,9 +242,15 @@ Item {
         stack.push(controllerMappingDialogComponent)
     }
 
+    function showSessionGateView() {
+        stack.replace(stack.get(0), sessionGateViewComponent, {}, StackView.Immediate);
+    }
+
     Component.onCompleted: {
         if (Chiaki.session)
             stack.replace(stack.get(0), streamViewComponent, {}, StackView.Immediate);
+        else if (Chiaki.managedSessionEnabled)
+            stack.replace(stack.get(0), sessionGateViewComponent, {}, StackView.Immediate);
         else if (Chiaki.autoConnect)
             stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
     }
@@ -560,6 +566,10 @@ Item {
         function onWakeupStartInitiated() {
             stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
         }
+
+        function onManagedSessionRequested() {
+            root.showSessionGateView();
+        }
     }
 
     Component {
@@ -575,6 +585,11 @@ Item {
     Component {
         id: autoConnectViewComponent
         AutoConnectView { }
+    }
+
+    Component {
+        id: sessionGateViewComponent
+        SessionGateView { }
     }
 
     Component {
