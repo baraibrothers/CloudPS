@@ -183,9 +183,9 @@ def pick_available_console(db: Session, settings: Settings, *, refresh: bool = T
         raise NoConsoleAvailableError("No consoles configured/enabled")
     if not any_online:
         raise NoConsoleAvailableError(
-            "No console is online (ping failed). Power on the PS5/PS4 and ensure host IP is reachable."
+            "No console is available right now. Please try again later."
         )
-    raise NoConsoleAvailableError("All online consoles are already in use (pending or active lease)")
+    raise NoConsoleAvailableError("All consoles are in use right now. Please try again later.")
 
 
 def apply_capture_bundle_to_console(
@@ -282,7 +282,7 @@ def resolve_tailscale_config(db: Session, settings: Settings) -> EffectiveTailsc
         auth_key=auth_key,
         api_key=api_key,
         tailnet=tailnet or "-",
-        tag=tag or "tag:chiaki-session",
+        tag=tag or "tag:cloudps-session",
         mock=mock,
         public_base_url=public_base_url,
     )
@@ -297,7 +297,7 @@ def register_device(
 
     With ``machine_id`` (hashed MAC / machine GUID from Chiaki): same PC keeps the
     same ``system_username`` across launches; only the device token is rotated.
-    Without it (legacy clients): always creates a new random ``chiaki-xxxxxx``.
+    Without it (legacy clients): always creates a new random ``cloudps-xxxxxx``.
     """
     mid = (machine_id or "").strip().lower()
     lab = (label or "").strip()[:128]
@@ -523,7 +523,7 @@ async def approve_lease(
         )
 
     device = db.get(Device, lease.device_id)
-    hostname = lease.assigned_hostname or (device.system_username if device else "chiaki-client")
+    hostname = lease.assigned_hostname or (device.system_username if device else "cloudps-client")
     starts = utcnow()
     ends = starts + timedelta(minutes=max(1, minutes))
 

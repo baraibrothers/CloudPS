@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  Push the chiaki-ps5 Portainer stack to the Chromebox (session-server + client-dist + ps5-capture).
+  Push the CloudPS Portainer stack to the Chromebox (session-server + client-dist + ps5-capture).
 
 .DESCRIPTION
-  Keeps every container for this job under one compose project / Portainer stack: chiaki-ps5.
-  Syncs sources to /opt/chiaki-ps5, removes old containers/images/legacy path,
+  Keeps every container for this job under one compose project / Portainer stack: cloudps.
+  Syncs sources to /opt/cloudps, removes old containers/images/legacy paths,
   rebuilds session-server + ps5-capture with --no-cache, then force-recreates containers.
   Keeps .env and the session-data volume (Tailscale/console DB).
 
@@ -15,8 +15,8 @@
 param(
     [string]$HostName = "192.168.1.7",
     [string]$User = "root",
-    [string]$RemoteDir = "/opt/chiaki-ps5",
-    [string]$StackName = "chiaki-ps5",
+    [string]$RemoteDir = "/opt/cloudps",
+    [string]$StackName = "cloudps",
     [switch]$BuildClient,
     [switch]$UsePython,
     [switch]$DryRun
@@ -107,7 +107,7 @@ function Copy-ToRemote([string]$Source, [string]$Dest) {
     if ($LASTEXITCODE -ne 0) { throw "scp failed" }
 }
 
-$Staging = "/tmp/chiaki-ps5-staging"
+$Staging = "/tmp/cloudps-staging"
 Invoke-Remote "rm -rf '$Staging' && mkdir -p '$Staging' '$RemoteDir'"
 Copy-ToRemote $StackLocal $Staging
 Copy-ToRemote $ServerLocal $Staging
@@ -137,26 +137,38 @@ PY
   systemctl restart docker || service docker restart || true
   sleep 2
 fi
-if [ -f "`$STACK/.env" ]; then cp "`$STACK/.env" /tmp/chiaki-ps5.env.bak; fi
-rsync -a --delete --exclude '.env' "`$STAGING/chiaki-stack/" "`$STACK/"
+if [ -f "`$STACK/.env" ]; then cp "`$STACK/.env" /tmp/cloudps.env.bak; fi
+# Prefer existing CloudPS .env; else migrate from legacy paths
+if [ ! -f "`$STACK/.env" ] && [ -f /opt/chiaki-ps5/.env ]; then cp /opt/chiaki-ps5/.env "`$STACK/.env"; fi
+if [ ! -f "`$STACK/.env" ] && [ -f /opt/chiaki-session-server/.env ]; then cp /opt/chiaki-session-server/.env "`$STACK/.env"; fi
+rsync -a --delete --exclude '.env' --exclude 'client-files/cloudps-share.zip' --exclude 'client-files/chiaki-ng-share.zip' "`$STAGING/chiaki-stack/" "`$STACK/"
 mkdir -p "`$STACK/session-server"
 rsync -a --delete --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'wheels' "`$STAGING/session-server/" "`$STACK/session-server/"
 mkdir -p "`$STACK/auto_capture"
 if [ -d "`$STAGING/auto_capture" ]; then
   rsync -a --delete --exclude '__pycache__' --exclude '.venv' --exclude 'wheels' "`$STAGING/auto_capture/" "`$STACK/auto_capture/"
 fi
-if [ -f /tmp/chiaki-ps5.env.bak ]; then mv /tmp/chiaki-ps5.env.bak "`$STACK/.env"; fi
+if [ -f /tmp/cloudps.env.bak ]; then mv /tmp/cloudps.env.bak "`$STACK/.env"; fi
 if [ ! -f "`$STACK/.env" ] && [ -f "`$STACK/.env.example" ]; then cp "`$STACK/.env.example" "`$STACK/.env"; fi
-if [ ! -f "`$STACK/.env" ] && [ -f /opt/chiaki-session-server/.env ]; then cp /opt/chiaki-session-server/.env "`$STACK/.env"; fi
 mkdir -p "`$STACK/client-files"
-echo "cleaning old chiaki residue (containers/images; keep .env + session-data)..."
-if [ -d /opt/chiaki-session-server ]; then
-  (cd /opt/chiaki-session-server && docker compose down --remove-orphans 2>/dev/null || true)
-  rm -rf /opt/chiaki-session-server
-fi
+echo "cleaning old CloudPS/chiaki residue (containers/images; keep .env + session-data)..."
+for legacy in /opt/chiaki-session-server /opt/chiaki-ps5; do
+  if [ -d "`$legacy" ] && [ "`$legacy" != "`$STACK" ]; then
+    (cd "`$legacy" && docker compose down --remove-orphans 2>/dev/null || true)
+  fi
+done
+docker compose -p cloudps down --remove-orphans 2>/dev/null || true
+docker compose -p chiaki-ps5 down --remove-orphans 2>/dev/null || true
 docker compose -p "`$NAME" down --remove-orphans 2>/dev/null || true
-for c in chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do docker rm -f "`$c" 2>/dev/null || true; done
-docker image rm -f chiaki-session-server:latest chiaki-ps5-capture:latest 2>/dev/null || true
+for c in cloudps-session-server cloudps-client-dist cloudps-ps5-capture chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do docker rm -f "`$c" 2>/dev/null || true; done
+if docker volume inspect chiaki-ps5_session-data >/dev/null 2>&1; then
+  if ! docker volume inspect cloudps-session-data >/dev/null 2>&1; then
+    docker volume create cloudps-session-data >/dev/null
+    docker run --rm -v chiaki-ps5_session-data:/from -v cloudps-session-data:/to alpine:3.20 sh -c 'cp -a /from/. /to/'
+    echo "migrated volume chiaki-ps5_session-data -> cloudps-session-data"
+  fi
+fi
+docker image rm -f cloudps-session-server:latest cloudps-ps5-capture:latest chiaki-session-server:latest chiaki-ps5-capture:latest 2>/dev/null || true
 docker image prune -f >/dev/null 2>&1 || true
 cd "`$STACK"
 docker compose -p "`$NAME" build --no-cache --pull session-server ps5-capture

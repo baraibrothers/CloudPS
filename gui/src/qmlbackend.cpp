@@ -1444,7 +1444,7 @@ bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const 
     if(settings->IsManagedSessionMode())
     {
         emit error(tr("Managed session"),
-            tr("This Chiaki client is controlled by the session server. PS5 registration keys are not stored on this PC."));
+            tr("This CloudPS client is controlled by the session server. PS5 registration keys are not stored on this PC."));
         QJSValue cb = callback;
         if(cb.isCallable())
             cb.call({QString(), false, true});
@@ -1554,7 +1554,7 @@ void QmlBackend::finishAutoRegister(const ChiakiRegisteredHost &host)
     if(settings->IsManagedSessionMode())
     {
         emit error(tr("Managed session"),
-            tr("This Chiaki client is controlled by the session server. PS5 registration keys are not stored on this PC."));
+            tr("This CloudPS client is controlled by the session server. PS5 registration keys are not stored on this PC."));
         return;
     }
     QString nickname(host.server_nickname);

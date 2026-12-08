@@ -4,6 +4,8 @@ Ongoing decisions and gotchas. Newest at top. No secrets.
 
 ## 2026-12-09
 
+- **CloudPS rebrand**: Portainer stack/project `cloudps`, containers `cloudps-*`, remote `/opt/cloudps`, volume `cloudps-session-data` (auto-migrate from `chiaki-ps5_session-data`). Client package `CloudPS.exe` / `CloudPS.bat` / `cloudps-share.zip`. Logo `assets/LOGO.png` → session-server static + client-files + `gui/res/cloudps-logo.png`. Customer-visible strings CloudPS; device prefix `cloudps-`.
+- Deployed live: containers `cloudps-session-server` / `cloudps-client-dist` / `cloudps-ps5-capture` healthy; public login/download/dashboard show CloudPS + GameXVault logo; register returns `cloudps-*`; zip at `/opt/cloudps/client-files/cloudps-share.zip`. Local `CloudPS.exe` window title/ProductName = CloudPS.
 - Console availability: request assigns free+online console first; Accept blocked if offline. Dashboard Consoles table + ping via capture `/reachability`. Multi-console (`ps5` / `ps4_pro`) supported; one PS5 for now.
 - `build-chiaki-share.bat` failures: (1) UAC self-elevate hid errors in a separate window / exit 1 on cancel — now skips elevate when `cmake` is on PATH, logs to `dist/build-chiaki-share-latest.log`. (2) File was saved LF-only so CMD mangled lines (`'tlocal' is not recognized`) — converted to CRLF + `.gitattributes` `*.bat text eol=crlf`. (3) Duplicate `Q_DECLARE_METATYPE(RegisteredHost)` in `sessionserverclient.cpp` vs `host.h` — removed. PackageOnly build succeeded.
 - Junk cleanup: live DB had ~23 test devices / 13 leases. `scripts/purge-session-junk.ps1` deletes `devices`+`leases`+`audit_logs` via Chromebox SSH (keeps console + Tailscale settings). Also added admin `POST /v1/admin/purge-session-data` + dashboard button (needs deploy).

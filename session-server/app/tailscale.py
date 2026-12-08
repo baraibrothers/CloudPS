@@ -34,7 +34,7 @@ class EffectiveTailscaleConfig:
             auth_key=getattr(settings, "tailscale_auth_key", "") or "",
             api_key=settings.tailscale_api_key or "",
             tailnet=settings.tailscale_tailnet or "-",
-            tag=settings.tailscale_tag or "tag:chiaki-session",
+            tag=settings.tailscale_tag or "tag:cloudps-session",
             mock=bool(settings.tailscale_mock),
             public_base_url=settings.public_base_url or "",
         )
@@ -71,7 +71,7 @@ class TailscaleClient:
         *,
         hostname: str,
         expires_at: datetime,
-        description: str = "chiaki-session",
+        description: str = "cloudps-session",
     ) -> AuthKeyResult:
         del expires_at, description  # static auth key has its own Tailscale expiry
         if self.effective.mock:

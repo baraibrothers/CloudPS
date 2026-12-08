@@ -1,15 +1,16 @@
-# chiaki-ps5 Portainer stack
+# CloudPS Portainer stack
 
 Single Docker Compose / Portainer stack for this job:
 
 | Service | Container | Host port | Role |
 |---|---|---|---|
-| `session-server` | `chiaki-session-server` | **18080** | Timed leases, PS5 secrets, Tailscale keys, admin UI |
-| `client-dist` | `chiaki-client-dist` | **18081** | Download page + shareable Windows client zip |
-| `ps5-capture` | `chiaki-ps5-capture` | **18082** | ActRemoteLink auto-capture (PIN / account id) via host network |
+| `session-server` | `cloudps-session-server` | **18080** | Timed leases, PS5 secrets, Tailscale keys, admin UI |
+| `client-dist` | `cloudps-client-dist` | **18081** | Download page + shareable Windows client zip |
+| `ps5-capture` | `cloudps-ps5-capture` | **18082** | ActRemoteLink auto-capture (PIN / account id) via host network |
 
-Stack / project name: **`chiaki-ps5`**  
-Remote dir: **`/opt/chiaki-ps5`**
+Stack / project name: **`cloudps`**  
+Remote dir: **`/opt/cloudps`**  
+Named volume: **`cloudps-session-data`** (migrated from `chiaki-ps5_session-data` on first push)
 
 ## Deploy / update
 
@@ -21,7 +22,7 @@ scripts\push-chiaki-stack.bat -BuildClient
 ```
 
 ```powershell
-# 1) Install tools/deps, build chiaki.exe, package shareable client
+# 1) Install tools/deps, build CloudPS.exe, package shareable client
 .\scripts\build-chiaki-share.ps1
 
 # 2) Push whole stack to Chromebox (same Portainer stack every time)
@@ -35,6 +36,6 @@ Remove-Item Env:CHROMEBOX_SSH_PASS
 
 `.bat` wrappers bypass PowerShell execution-policy issues (`-ExecutionPolicy Bypass`).
 
-In Portainer: **Stacks → chiaki-ps5** (files under `/opt/chiaki-ps5`).
+In Portainer: **Stacks → cloudps** (files under `/opt/cloudps`).
 
 See also [docs/setup/share-and-deploy.md](../docs/setup/share-and-deploy.md).

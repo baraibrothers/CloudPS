@@ -2,6 +2,31 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-09 — CMake project name CloudPS
+
+- **What**: Root CMake `project(CloudPS)`, CPack package name CloudPS, GUI `OUTPUT_NAME CloudPS` (build produces `CloudPS.exe`), macOS bundle name CloudPS.
+- **Why**: Project name matches customer product branding.
+- **Paths**: `CMakeLists.txt`, `gui/CMakeLists.txt`, `scripts/build-chiaki-share.ps1`, `scripts/build-chiaki-windows-full.ps1`.
+
+## 2026-12-09 — CloudPS EXE app icon
+
+- **What**: Windows EXE / taskbar icon from `assets/Icon.png` → `gui/cloudps.ico` + `gui/res/cloudps-app-icon.png`.
+- **Why**: Dedicated squircle controller icon for CloudPS branding.
+- **Paths**: `gui/cloudps.ico`, `gui/chiaking.rc`, `gui/src/main.cpp`, `gui/res/resources.qrc`.
+
+## 2026-12-09 — Customer session gate (no operator instructions)
+
+- **What**: Gate screen title **CloudPS Session** + logo; removed “Fix on the dashboard…” / Tailscale operator text from customer errors. Offline/busy API details are plain customer language.
+- **Why**: Customers should not see admin setup steps.
+- **Paths**: `gui/src/qml/SessionGateView.qml`, `gui/src/sessionserverclient.cpp`, `session-server/app/services.py`.
+
+## 2026-12-09 — CloudPS rebrand (customer-visible)
+
+- **What**: Containers/stack → `cloudps` (`cloudps-session-server`, `cloudps-client-dist`, `cloudps-ps5-capture`); remote `/opt/cloudps`; volume `cloudps-session-data`. Packaged client → `CloudPS.exe` / `CloudPS.bat` / `cloudps-share.zip` under `dist/CloudPS-Win`. Web login/dashboard/download page + GameXVault `LOGO.png`. App display name/About/window icon CloudPS. Device usernames `cloudps-xxxxxx`.
+- **Why**: Customer-facing product name is CloudPS (GameXVault brand).
+- **Paths**: `chiaki-stack/docker-compose.yml`, `scripts/push-chiaki-stack.*`, `scripts/build-chiaki-share.*`, `session-server` templates/static, `gui` main/QML/resources, `docs/setup/managed-session.md`, `chiaki-stack/README.md`.
+- **Needs**: rebuild GUI + PackageOnly; push stack; migrate volume from `chiaki-ps5_session-data` on first deploy.
+
 ## 2026-12-09 — Console availability (ping) + multi-console ready
 
 - **What**: Dashboard shows each console’s live online/available status (TCP probe via host-networked `ps5-capture` `/reachability`). Session **request** reserves an enabled console that is online and not leased; if none → `503` (no time allocation). **Accept** re-checks online before starting the timed lease. Console `kind`: `ps5` | `ps4_pro` (add via `POST /v1/admin/consoles`). Lease stores `console_id`.
@@ -123,3 +148,9 @@ Append new entries at the top. Do not put secrets here.
   - Client download: **18081**
   - Push: `scripts/push-chiaki-stack.bat` / `.ps1`
 - **Docs**: `docs/setup/managed-session.md`, `docs/setup/share-and-deploy.md`, `chiaki-stack/README.md`
+
+## 2026-12-09 � Customer session gate copy (no operator/dashboard instructions)
+
+- **What**: Session gate shows CloudPS + logo; removed customer-facing dashboard/Tailscale operator fix text. Offline/busy server messages are plain customer language.
+- **Why**: Customers should not see admin setup instructions.
+- **Paths**: `gui/src/qml/SessionGateView.qml`, `gui/src/sessionserverclient.cpp`, `session-server/app/services.py`.

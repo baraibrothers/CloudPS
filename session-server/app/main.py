@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import ensure_data_dir, get_settings
@@ -98,6 +101,9 @@ def create_app() -> FastAPI:
     app.add_middleware(SessionMiddleware, secret_key=settings.admin_session_secret)
     app.include_router(client.router)
     app.include_router(admin.router)
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @app.get("/health")
     def health():

@@ -4,21 +4,23 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta http-equiv="refresh" content="15"/>
-  <title>Chiaki Session Dashboard</title>
+  <title>CloudPS Dashboard</title>
   <style>
-    :root { color-scheme: light; --bg:#0f1419; --card:#1a2332; --text:#e7eef8; --muted:#9bb0c7; --accent:#3d9cf0; --ok:#3ecf8e; --danger:#e85d5d; --line:#2c3c52; }
+    :root { color-scheme: dark; --bg:#000; --card:#111; --text:#fff; --muted:#9bb0c7; --accent:#e10600; --ok:#3ecf8e; --danger:#e85d5d; --line:#2a2a2a; }
     body { margin:0; font-family:Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--text); }
-    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; border-bottom:1px solid var(--line); }
+    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; border-bottom:1px solid var(--line); gap:1rem; }
+    header .brand { display:flex; align-items:center; gap:.85rem; }
+    header .brand img { height:42px; width:auto; display:block; }
     main { padding:1.25rem; display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
     .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem 1.1rem; }
     h1,h2 { margin:0 0 .75rem; font-size:1.1rem; }
     .muted { color:var(--muted); font-size:.9rem; }
-    .pill { display:inline-block; padding:.2rem .55rem; border-radius:999px; background:#243447; font-size:.8rem; }
+    .pill { display:inline-block; padding:.2rem .55rem; border-radius:999px; background:#1c1c1c; font-size:.8rem; }
     .pill.ok { background:#163528; color:var(--ok); }
     .pill.busy { background:#3a1d1d; color:#ffb4b4; }
     label { display:block; font-size:.8rem; color:var(--muted); margin:.55rem 0 .2rem; }
-    input,select { width:100%; box-sizing:border-box; padding:.55rem .65rem; border-radius:8px; border:1px solid var(--line); background:#111827; color:var(--text); }
-    button,.btn { margin-top:.6rem; margin-right:.4rem; padding:.45rem .8rem; border:0; border-radius:8px; background:var(--accent); color:#041018; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+    input,select { width:100%; box-sizing:border-box; padding:.55rem .65rem; border-radius:8px; border:1px solid var(--line); background:#0a0a0a; color:var(--text); }
+    button,.btn { margin-top:.6rem; margin-right:.4rem; padding:.45rem .8rem; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
     button.danger { background:var(--danger); color:#fff; }
     table { width:100%; border-collapse:collapse; font-size:.85rem; }
     th,td { text-align:left; padding:.4rem .2rem; border-bottom:1px solid var(--line); }
@@ -27,9 +29,12 @@
 </head>
 <body>
   <header>
-    <div>
-      <strong>Chiaki Session Control</strong>
-      <div class="muted">Auto-refresh every 15s</div>
+    <div class="brand">
+      <img src="/static/logo.png" alt="GameXVault"/>
+      <div>
+        <strong>CloudPS</strong>
+        <div class="muted">Session control · auto-refresh 15s</div>
+      </div>
     </div>
     <form method="post" action="/logout"><button type="submit">Logout</button></form>
   </header>
@@ -128,7 +133,7 @@
     <section class="card">
       <h2>Primary console config</h2>
       <p class="muted">
-        Labels match Chiaki’s register screen. Auto-capture fills <strong>Host</strong>, <strong>PSN Account-ID</strong>, and <strong>Remote Play PIN</strong> on Accept (PS5).
+        Labels match the CloudPS register screen. Auto-capture fills <strong>Host</strong>, <strong>PSN Account-ID</strong>, and <strong>Remote Play PIN</strong> on Accept (PS5).
         Kind <code>ps4_pro</code> is supported for a future second console (API <code>POST /v1/admin/consoles</code>).
       </p>
       <form method="post" action="/console">
@@ -144,22 +149,22 @@
           <option value="1" {% if console.enabled is not defined or console.enabled %}selected{% endif %}>Yes</option>
           <option value="0" {% if console.enabled is defined and not console.enabled %}selected{% endif %}>No</option>
         </select>
-        <label>Host (same as Chiaki “Host”)</label>
+        <label>Host (same as CloudPS “Host”)</label>
         <input name="host" value="{{ console.host }}" required/>
         <label>PSN Account-ID (base64 — from auto-capture)</label>
         <input name="account_id" value="{{ console.account_id or '' }}"
                placeholder="{% if console.account_id %}{{ console.account_id }}{% else %}filled by capture on Accept{% endif %}"/>
-        <label>Remote Play PIN (same as Chiaki — from auto-capture)</label>
+        <label>Remote Play PIN (same as CloudPS — from auto-capture)</label>
         <input name="pin" value="{{ console.pin }}"
                placeholder="{% if console.pin %}{% else %}filled by capture on Accept{% endif %}"/>
         <label>Target (PS5=1000100)</label>
         <input name="target" type="number" value="{{ console.target }}"/>
         <hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"/>
-        <p class="muted">After Chiaki registers once, paste the saved pair here (required to stream):</p>
+        <p class="muted">After CloudPS registers once, paste the saved pair here (required to stream):</p>
         <label>Registered host key (rp_regist_key)</label>
-        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required — from Chiaki.conf after register{% endif %}"/>
+        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/>
         <label>Morning / rp_key (paired with regist key)</label>
-        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required — from Chiaki.conf after register{% endif %}"/>
+        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/>
         <label>Default lease minutes</label>
         <input name="default_lease_minutes" type="number" min="1" value="{{ console.default_lease_minutes }}"/>
         <button type="submit">Save console</button>
@@ -167,9 +172,9 @@
     </section>
 
     <section class="card">
-      <h2>Tailscale (for Chiaki clients)</h2>
+      <h2>Tailscale (for CloudPS clients)</h2>
       <p class="muted">
-        Paste a Tailscale <strong>auth key</strong> (<code>tskey-auth-…</code>). On Accept, the server gives that key to Chiaki so it can join — no API token required.
+        Paste a Tailscale <strong>auth key</strong> (<code>tskey-auth-…</code>). On Accept, the server gives that key to CloudPS so it can join — no API token required.
         Prefer a <strong>reusable + ephemeral + preauthorized</strong> key (optionally tagged). Status:
         {% if ts.status == 'configured' %}<span class="pill ok">configured</span>
         {% elif ts.status == 'mock' %}<span class="pill">mock</span>
@@ -177,7 +182,7 @@
         · mode {{ ts.mode }} · source {{ ts.source }}
       </p>
       <form method="post" action="/tailscale">
-        <label>Auth key for Chiaki (tskey-auth-…) — required</label>
+        <label>Auth key for CloudPS (tskey-auth-…) — required</label>
         <input name="tailscale_auth_key" type="password" autocomplete="off"
                placeholder="{% if ts.has_auth_key %}•••• saved — leave blank to keep{% else %}paste tskey-auth-… here{% endif %}"/>
         <label>Mode</label>
@@ -190,9 +195,9 @@
         <input type="hidden" name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}"/>
         <input type="hidden" name="tailscale_tag" value="{{ ts.tailscale_tag }}"/>
         {% if ts.status == 'missing' %}
-        <p class="muted" style="color:#ffb4b4">Save a <code>tskey-auth-…</code> key and set Mode=Real. Chiaki will not join until then.</p>
+        <p class="muted" style="color:#ffb4b4">Save a <code>tskey-auth-…</code> key and set Mode=Real. CloudPS will not join until then.</p>
         {% endif %}
-        <label>Public base URL (Chiaki --session-server)</label>
+        <label>Public base URL (CloudPS --session-server)</label>
         <input name="public_base_url" value="{{ ts.public_base_url }}"
                placeholder="https://cloudps5.knightflix.in"/>
         <button type="submit">Save Tailscale</button>

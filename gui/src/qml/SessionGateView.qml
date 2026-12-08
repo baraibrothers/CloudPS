@@ -6,7 +6,7 @@ import org.streetpea.chiaking
 
 Rectangle {
     id: view
-    color: "#0b1118"
+    color: "#000000"
     property bool allowClose: true
 
     function stop() {
@@ -30,12 +30,21 @@ Rectangle {
         spacing: 16
         width: Math.min(parent.width - 80, 520)
 
+        Image {
+            anchors.horizontalCenter: parent.horizontalCenter
+            source: "qrc:/icons/cloudps-logo.png"
+            fillMode: Image.PreserveAspectFit
+            width: Math.min(parent.width, 360)
+            height: 72
+        }
+
         Label {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: 26
             font.bold: true
-            text: qsTr("Managed PS5 Session")
+            color: "#ffffff"
+            text: qsTr("CloudPS Session")
         }
 
         Label {
@@ -44,7 +53,7 @@ Rectangle {
             color: "#9bb0c7"
             text: Chiaki.sessionServer.systemUsername
                   ? qsTr("Device: %1").arg(Chiaki.sessionServer.systemUsername)
-                  : qsTr("Registering device...")
+                  : qsTr("Preparing…")
         }
 
         BusyIndicator {
@@ -58,6 +67,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
+            color: "#ffffff"
             text: Chiaki.sessionServer.message
         }
 

@@ -3,7 +3,7 @@
 ## Server
 
 - [x] `pytest` in `session-server/` (12 tests)
-- [x] Deploy to Chromebox (`/opt/chiaki-session-server`)
+- [x] Deploy to Chromebox (`/opt/cloudps`)
 - [x] Health: `http://192.168.1.7:18080/health` → `{"status":"ok"}`
 - [x] Device register returns `system_username`
 - [ ] Admin login at `http://192.168.1.7:18080/` (change `ADMIN_PASSWORD` in `.env`)

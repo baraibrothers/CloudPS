@@ -75,7 +75,7 @@ exit /b %ERR%
 :run
 
 echo.
-echo Chiaki full install + build + package
+echo CloudPS full install + build + package
 echo Log: %LOG_FILE%
 echo This can take a long time on first run.
 echo.
@@ -100,8 +100,8 @@ echo.
 echo ============================================================
 echo  SUCCESS - old build/zip removed after new package completed
 echo ============================================================
-set "NEW_BUILD=%CD%\dist\chiaki-ng-Win"
-set "ZIP_PATH=%CD%\chiaki-stack\client-files\chiaki-ng-share.zip"
+set "NEW_BUILD=%CD%\dist\CloudPS-Win"
+set "ZIP_PATH=%CD%\chiaki-stack\client-files\cloudps-share.zip"
 if exist "%CD%\dist\last-chiaki-share-locations.txt" (
   for /f "usebackq tokens=1,* delims==" %%A in ("%CD%\dist\last-chiaki-share-locations.txt") do (
     if /I "%%A"=="NEW_BUILD" set "NEW_BUILD=%%B"

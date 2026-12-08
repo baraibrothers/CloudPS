@@ -5,8 +5,8 @@
 .DESCRIPTION
   Default behavior:
     1) Run scripts/build-chiaki-windows-full.ps1 (tools + deps + cmake build)
-    2) Package dist/chiaki-ng-Win with Qt/runtime DLLs + managed-session launchers
-    3) Write chiaki-stack/client-files/chiaki-ng-share.zip for Chromebox download page
+    2) Package dist/CloudPS-Win with Qt/runtime DLLs + CloudPS launchers
+    3) Write chiaki-stack/client-files/cloudps-share.zip for Chromebox download page
 
   Use -PackageOnly to skip the full bootstrap/build and only package an existing exe.
 #>
@@ -27,10 +27,10 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $BuildDir) { $BuildDir = Join-Path $RepoRoot "build" }
-if (-not $OutDir) { $OutDir = Join-Path $RepoRoot "dist\chiaki-ng-Win" }
+if (-not $OutDir) { $OutDir = Join-Path $RepoRoot "dist\CloudPS-Win" }
 
 $ClientFiles = Join-Path $RepoRoot "chiaki-stack\client-files"
-$ShareZip = Join-Path $ClientFiles "chiaki-ng-share.zip"
+$ShareZip = Join-Path $ClientFiles "cloudps-share.zip"
 $DepFolder = Join-Path $RepoRoot "deps"
 $VcpkgBin = Join-Path $BuildDir "vcpkg_installed\x64-windows\bin"
 
@@ -63,11 +63,14 @@ if ($StaticSessionUrl) {
 
 function Find-ChiakiExe {
     $candidates = @(
+        (Join-Path $BuildDir "gui\CloudPS.exe"),
+        (Join-Path $BuildDir "gui\Release\CloudPS.exe"),
+        (Join-Path $BuildDir "gui\Debug\CloudPS.exe"),
         (Join-Path $BuildDir "gui\chiaki.exe"),
         (Join-Path $BuildDir "gui\Release\chiaki.exe"),
         (Join-Path $BuildDir "gui\Debug\chiaki.exe"),
         (Join-Path $RepoRoot "chiaki-ng-Win\chiaki.exe"),
-        (Join-Path $OutDir "chiaki.exe")
+        (Join-Path $OutDir "CloudPS.exe")
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { return (Resolve-Path $c).Path }
@@ -95,18 +98,18 @@ if (-not $PackageOnly) {
         CleanBuild      = [bool]$CleanBuild
     }
     & $full @fullArgs
-    if (-not (Find-ChiakiExe)) { throw "Full build did not produce chiaki.exe" }
+    if (-not (Find-ChiakiExe)) { throw "Full build did not produce CloudPS.exe" }
 } elseif (-not (Test-Path (Join-Path $BuildDir "CMakeCache.txt"))) {
     Write-Warning "PackageOnly set and no CMake cache; packaging existing exe if present."
 } else {
-    Write-Host "Building target chiaki (existing CMake tree)..."
+    Write-Host "Building CloudPS (CMake target chiaki)..."
     & cmake --build $BuildDir --config Release --target chiaki
     if ($LASTEXITCODE -ne 0) { throw "cmake --build failed" }
 }
 
 $Exe = Find-ChiakiExe
 if (-not $Exe) {
-    throw "No chiaki.exe found after build. See errors from build-chiaki-windows-full.ps1 above."
+    throw "No CloudPS.exe found after build. See errors from build-chiaki-windows-full.ps1 above."
 }
 
 # ---- package ----
@@ -119,7 +122,7 @@ $OutDir = "$OutDirFinal.new"
 $HadOldBuild = Test-Path $OutDirFinal
 
 # Unlock package dirs if a previous chiaki.exe is still running
-Get-Process -Name "chiaki","Chiaki" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "chiaki","Chiaki","CloudPS" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 if (Test-Path $OutDir) {
     try {
@@ -127,13 +130,13 @@ if (Test-Path $OutDir) {
     } catch {
         Write-Warning "Could not clear staging OutDir (file in use). Retrying..."
         Start-Sleep -Seconds 2
-        Get-Process -Name "chiaki","Chiaki" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name "chiaki","Chiaki","CloudPS" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         cmd /c "rmdir /s /q `"$OutDir`""
-        if (Test-Path $OutDir) { throw "Cannot clear $OutDir — close chiaki.exe / Explorer windows using that folder and retry." }
+        if (Test-Path $OutDir) { throw "Cannot clear $OutDir — close CloudPS.exe / Explorer windows using that folder and retry." }
     }
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Copy-Item $Exe (Join-Path $OutDir "chiaki.exe")
+Copy-Item $Exe (Join-Path $OutDir "CloudPS.exe")
 
 $steamDllCandidates = @(
     (Join-Path $BuildDir "third-party\cpp-steam-tools\cpp-steam-tools.dll"),
@@ -177,7 +180,7 @@ if ($windeploy) {
     $qmlDir = Join-Path $RepoRoot "gui\src\qml"
     $wd = if ($windeploy.Source) { $windeploy.Source } else { $windeploy.FullName }
     Write-Host "Running windeployqt: $wd"
-    & $wd --no-translations --qmldir=$qmlDir --release (Join-Path $OutDir "chiaki.exe")
+    & $wd --no-translations --qmldir=$qmlDir --release (Join-Path $OutDir "CloudPS.exe")
     if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit $LASTEXITCODE" }
 } else {
     throw "windeployqt.exe not found — cannot build a portable package (looked under LOCALAPPDATA\Qt and C:\Qt)."
@@ -215,7 +218,7 @@ if (Test-Path $depBin) {
 $dumpbin = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty FullName
 if ($dumpbin) {
-    $depText = & $dumpbin /DEPENDENTS (Join-Path $OutDir "chiaki.exe") 2>$null | Out-String
+    $depText = & $dumpbin /DEPENDENTS (Join-Path $OutDir "CloudPS.exe") 2>$null | Out-String
     $needed = [regex]::Matches($depText, '(?m)^\s+([A-Za-z0-9_\-]+\.dll)\s*$') | ForEach-Object { $_.Groups[1].Value }
     $systemish = @(
         'KERNEL32.dll','USER32.dll','GDI32.dll','ADVAPI32.dll','SHELL32.dll','ole32.dll','OLEAUT32.dll',
@@ -276,7 +279,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-start "" "%~dp0chiaki.exe" --session-server "$SessionServerUrl" %*
+start "" "%~dp0CloudPS.exe" --session-server "$SessionServerUrl" %*
 "@
     $launcherGl = @"
 @echo off
@@ -289,7 +292,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-start "" "%~dp0chiaki.exe" --opengl --session-server "$SessionServerUrl" %*
+start "" "%~dp0CloudPS.exe" --opengl --session-server "$SessionServerUrl" %*
 "@
     $readmeSessionLine = "Session server (static): $SessionServerUrl"
 } else {
@@ -323,7 +326,7 @@ if not defined SESSION_URL (
   exit /b 1
 )
 echo Session server: %SESSION_URL%
-start "" "%~dp0chiaki.exe" --session-server "%SESSION_URL%" %*
+start "" "%~dp0CloudPS.exe" --session-server "%SESSION_URL%" %*
 "@
     $launcherGl = @"
 @echo off
@@ -353,7 +356,7 @@ if not defined SESSION_URL (
   exit /b 1
 )
 echo Session server: %SESSION_URL%
-start "" "%~dp0chiaki.exe" --opengl --session-server "%SESSION_URL%" %*
+start "" "%~dp0CloudPS.exe" --opengl --session-server "%SESSION_URL%" %*
 "@
     $readmeSessionLine = @"
 Session server: resolved at launch from
@@ -362,21 +365,21 @@ Fallback if offline: $SessionServerUrl
 "@
 }
 
-Set-Content -Path (Join-Path $OutDir "Chiaki-PS5.bat") -Value $launcherNormal -Encoding ASCII
-Set-Content -Path (Join-Path $OutDir "Chiaki-PS5-OpenGL.bat") -Value $launcherGl -Encoding ASCII
+Set-Content -Path (Join-Path $OutDir "CloudPS.bat") -Value $launcherNormal -Encoding ASCII
+Set-Content -Path (Join-Path $OutDir "CloudPS-OpenGL.bat") -Value $launcherGl -Encoding ASCII
 
 $readme = @"
-Chiaki-ng managed PS5 client
+CloudPS managed PlayStation client
 ============================
 $readmeSessionLine
 
-Launch (use the .bat, not chiaki.exe alone):
-  Chiaki-PS5.bat           (default / Vulkan)
-  Chiaki-PS5-OpenGL.bat    (OpenGL)
+Launch (use the .bat, not CloudPS.exe alone):
+  CloudPS.bat           (default / Vulkan)
+  CloudPS-OpenGL.bat    (OpenGL)
 
 On first launch the .bat installs/starts Tailscale if needed (UAC may appear),
 resolves the session server URL from the shared Knightflix config JSON,
-then Chiaki joins with an auth key from the session server.
+then CloudPS joins with an auth key from the session server.
 
 Edit chiaki.sessionServerUrl in Button.json to change the endpoint without
 rebuilding this client.
@@ -385,7 +388,7 @@ Set-Content -Path (Join-Path $OutDir "README.txt") -Value $readme -Encoding UTF8
 
 New-Item -ItemType Directory -Force -Path $ClientFiles | Out-Null
 # Compress-Archive requires a .zip extension on the destination path
-$ZipStaged = Join-Path $ClientFiles "chiaki-ng-share.new.zip"
+$ZipStaged = Join-Path $ClientFiles "cloudps-share.new.zip"
 if (-not $SkipZip) {
     if (Test-Path $ZipStaged) { Remove-Item -Force $ZipStaged }
     Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $ZipStaged -Force

@@ -38,7 +38,7 @@ def test_health(client: TestClient):
 def test_register_device_unique_username(client: TestClient, registered_device: dict):
     assert registered_device["device_id"]
     assert registered_device["token"]
-    assert registered_device["system_username"].startswith("chiaki-")
+    assert registered_device["system_username"].startswith("cloudps-")
     # Second registration creates a different device
     other = client.post("/v1/devices/register", json={"label": "other"}).json()
     assert other["system_username"] != registered_device["system_username"]
@@ -213,7 +213,7 @@ def test_sweeper_expires_lease(db: Session):
     from app.models import Device
     from app.security import hash_token
 
-    device = Device(token_hash=hash_token("x"), system_username="chiaki-sweep")
+    device = Device(token_hash=hash_token("x"), system_username="cloudps-sweep")
     db.add(device)
     db.flush()
     lease = Lease(
@@ -289,7 +289,7 @@ def test_admin_tailscale_form_html(client: TestClient):
     assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
     page = client.get("/")
     assert page.status_code == 200
-    assert b"Tailscale (for Chiaki clients)" in page.content
+    assert b"Tailscale (for CloudPS clients)" in page.content
     assert b"Pending requests" in page.content
     assert b"tskey-auth" in page.content
     saved = client.post(
@@ -297,7 +297,7 @@ def test_admin_tailscale_form_html(client: TestClient):
         data={
             "tailscale_auth_key": "tskey-auth-from-form",
             "tailscale_tailnet": "form.net",
-            "tailscale_tag": "tag:chiaki-session",
+            "tailscale_tag": "tag:cloudps-session",
             "public_base_url": "http://192.168.1.7:18080",
             "tailscale_mock_mode": "real",
         },

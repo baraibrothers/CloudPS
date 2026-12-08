@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    app_name: str = "chiaki-session-server"
+    app_name: str = "cloudps-session-server"
     database_url: str = "sqlite:////data/session.db"
     admin_password: str = "changeme"
     admin_session_secret: str = "change-this-session-secret"
@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     tailscale_auth_key: str = ""  # tskey-auth-… handed to Chiaki clients
     tailscale_api_key: str = ""  # optional tskey-api-… for mint/cleanup
     tailscale_tailnet: str = "-"
-    tailscale_tag: str = "tag:chiaki-session"
+    tailscale_tag: str = "tag:cloudps-session"
     tailscale_mock: bool = False
     public_base_url: str = "https://cloudps5.knightflix.in"
     cors_origins: str = "*"

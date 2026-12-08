@@ -1,6 +1,6 @@
 # Project notes
 
-Working memory for this chiaki-ng / managed-session fork. Agents must read these before development and append feature details after changes.
+Working memory for this **CloudPS** managed-session fork. Agents must read these before development and append feature details after changes.
 
 | File | Purpose |
 |---|---|
@@ -10,5 +10,5 @@ Working memory for this chiaki-ng / managed-session fork. Agents must read these
 Related first-party docs (also read before development):
 
 - `docs/setup/` — install, config, managed session, share/deploy
-- `chiaki-stack/README.md` — Portainer stack `chiaki-ps5`
+- `chiaki-stack/README.md` — Portainer stack `cloudps`
 - `session-server/README.md` — lease/admin API

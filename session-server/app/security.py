@@ -17,7 +17,7 @@ def generate_device_token() -> str:
 
 
 def generate_system_username() -> str:
-    return f"chiaki-{secrets.token_hex(3)}"
+    return f"cloudps-{secrets.token_hex(3)}"
 
 
 def verify_admin_password(plain: str, hashed: str) -> bool:

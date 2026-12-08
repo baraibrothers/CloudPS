@@ -99,7 +99,7 @@ void SessionServerClient::start()
 		return;
 	}
 	setState(QStringLiteral("starting"),
-		tr("Contacting session server for lease + Tailscale auth key..."));
+		tr("Starting CloudPS session…"));
 	ensureDeviceRegistered();
 }
 
@@ -216,7 +216,7 @@ void SessionServerClient::ensureDeviceRegistered()
 
 void SessionServerClient::requestSession()
 {
-	setState(QStringLiteral("requesting"), tr("Requesting PS5 session..."));
+	setState(QStringLiteral("requesting"), tr("Requesting session…"));
 	pending_ = Pending::Request;
 	postJson(QStringLiteral("/v1/sessions/request"), QByteArrayLiteral("{}"), Pending::Request, true);
 }
@@ -287,15 +287,12 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 			}
 			if(status != 200)
 			{
-				const QString detail = obj.value(QStringLiteral("detail")).toString(tr("Session request failed (%1)").arg(status));
-				// No grant payload ⇒ server never minted/returned a Tailscale auth key.
-				const QString msg = tr(
-					"Server did not issue a Tailscale auth key (session not granted).\n%1\n\n"
-					"Fix on the dashboard: PS5 regist/morning keys, real Tailscale tailnet "
-					"(not example.com), Mode=Real, then Accept the pending request.")
-					.arg(detail);
+				const QString detail = obj.value(QStringLiteral("detail")).toString();
+				const QString msg = detail.isEmpty()
+					? tr("Could not start a session right now. Please try again later.")
+					: detail;
 				setState(QStringLiteral("error"), msg);
-				emit fatalError(tr("Session server"), msg);
+				emit fatalError(tr("Session"), msg);
 				return;
 			}
 			handleGranted(obj);
@@ -358,7 +355,7 @@ void SessionServerClient::handlePending(const QJsonObject &obj)
 	if(!system_username_.isEmpty())
 		emit systemUsernameChanged();
 	setState(QStringLiteral("pending"),
-		tr("Waiting for admin approval on the web dashboard…"));
+		tr("Waiting for approval…"));
 	if(!busy_poll_timer_->isActive())
 		busy_poll_timer_->start();
 }
@@ -411,14 +408,14 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	if(auth_key_.startsWith(QStringLiteral("tskey-auth-mock-")))
 	{
 		setState(QStringLiteral("error"),
-			tr("Server issued a mock Tailscale key. Set a real API token and Mode=Real in the admin dashboard."));
+			tr("Session is not ready yet. Please try again later."));
 		cleanupLease(true);
-		emit fatalError(tr("Tailscale"),
-			tr("Server is in Tailscale mock mode. Paste a tskey-api-… token in the dashboard and set Mode to Real."));
+		emit fatalError(tr("Session"),
+			tr("Session is not ready yet. Please try again later."));
 		return;
 	}
 
-	setState(QStringLiteral("tailscale"), tr("Joining Tailscale with session auth key..."));
+	setState(QStringLiteral("tailscale"), tr("Connecting secure network…"));
 	QString ts_err;
 	if(!tailscale_->up(auth_key_, hostname, &ts_err))
 	{

@@ -72,3 +72,5 @@ third-party/jerasure/
 third-party/nanopb/
 scripts/chiaki-config.cache.json
 session-server/app/build_stamp.txt
+chiaki-stack/client-files/cloudps-share.zip
+chiaki-stack/client-files/*-share.zip

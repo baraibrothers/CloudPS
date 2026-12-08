@@ -734,7 +734,8 @@ function Build-Chiaki {
     & cmake --build $BuildDir --config Release --target chiaki
     if ($LASTEXITCODE -ne 0) { throw "cmake build chiaki failed" }
 
-    $exe = Join-Path $BuildDir "gui\chiaki.exe"
+    $exe = Join-Path $BuildDir "gui\CloudPS.exe"
+    if (-not (Test-Path $exe)) { $exe = Join-Path $BuildDir "gui\chiaki.exe" }
     if (-not (Test-Path $exe)) { throw "Build finished but $exe missing" }
     Write-Host "Built: $exe" -ForegroundColor Green
 }
