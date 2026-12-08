@@ -5,10 +5,28 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.capture import CaptureError, capture_bundle
 from app.config import Settings
-from app.models import AuditLog, ConsoleConfig, Device, Lease, LeaseStatus, ServerSettings, utcnow
+from app.console_probe import probe_console_host
+from app.models import (
+    AuditLog,
+    ConsoleConfig,
+    ConsoleKind,
+    Device,
+    Lease,
+    LeaseStatus,
+    ServerSettings,
+    utcnow,
+)
 from app.security import generate_device_token, generate_system_username, hash_token
 from app.tailscale import EffectiveTailscaleConfig, TailscaleClient
+
+# Plaintext auth keys are never persisted — held until the client fetches the grant once.
+_AUTH_KEY_STASH: dict[str, str] = {}
+
+# Chiaki target defaults
+TARGET_PS5 = 1000100
+TARGET_PS4_PRO = 1000  # CHIAKI_TARGET_PS4_10-ish; admin can override
 
 
 class BusyError(Exception):
@@ -29,18 +47,200 @@ class ConfigError(Exception):
     pass
 
 
+class NoConsoleAvailableError(Exception):
+    """No enabled console is online and free for a new pending lease."""
+
+    def __init__(self, message: str):
+        self.message = message
+        super().__init__(message)
+
+
+def stash_auth_key(lease_id: str, key: str) -> None:
+    _AUTH_KEY_STASH[lease_id] = key
+
+
+def take_auth_key(lease_id: str) -> str | None:
+    return _AUTH_KEY_STASH.pop(lease_id, None)
+
+
+def peek_auth_key(lease_id: str) -> str | None:
+    return _AUTH_KEY_STASH.get(lease_id)
+
+
 def audit(db: Session, action: str, detail: str = "", actor: str = "system") -> None:
     db.add(AuditLog(action=action, detail=detail, actor=actor))
 
 
+def list_consoles(db: Session) -> list[ConsoleConfig]:
+    return list(db.scalars(select(ConsoleConfig).order_by(ConsoleConfig.id.asc())).all())
+
+
 def get_or_create_console(db: Session, settings: Settings) -> ConsoleConfig:
-    console = db.get(ConsoleConfig, 1)
+    """Primary console (lowest id) — used for capture sync + legacy single-console paths."""
+    console = db.scalar(select(ConsoleConfig).order_by(ConsoleConfig.id.asc()))
     if not console:
-        console = ConsoleConfig(id=1, default_lease_minutes=settings.session_default_minutes)
+        host = (settings.ps5_lan_host or "").strip()
+        console = ConsoleConfig(
+            nickname="PS5",
+            host=host,
+            kind=ConsoleKind.ps5.value,
+            target=TARGET_PS5,
+            default_lease_minutes=settings.session_default_minutes,
+            enabled=True,
+        )
         db.add(console)
         db.commit()
         db.refresh(console)
+    elif not (console.host or "").strip() and (settings.ps5_lan_host or "").strip():
+        console.host = settings.ps5_lan_host.strip()
+        db.commit()
+        db.refresh(console)
     return console
+
+
+def default_target_for_kind(kind: str) -> int:
+    if (kind or "").lower() == ConsoleKind.ps4_pro.value:
+        return TARGET_PS4_PRO
+    return TARGET_PS5
+
+
+def console_busy_lease(db: Session, console_id: int) -> Lease | None:
+    """Pending or active lease holding this console."""
+    return db.scalar(
+        select(Lease)
+        .where(Lease.console_id == console_id)
+        .where(Lease.status.in_([LeaseStatus.pending, LeaseStatus.active]))
+        .order_by(Lease.created_at.desc())
+    )
+
+
+def refresh_console_reachability(db: Session, settings: Settings, console: ConsoleConfig) -> ConsoleConfig:
+    host = (console.host or "").strip()
+    if not host:
+        console.last_online = False
+        console.last_ping_at = utcnow()
+        console.last_ping_method = "none"
+        console.last_ping_rtt_ms = None
+        db.add(console)
+        db.commit()
+        db.refresh(console)
+        return console
+    result = probe_console_host(host, capture_url=settings.capture_url or "")
+    console.last_online = bool(result.online)
+    console.last_ping_at = utcnow()
+    console.last_ping_method = result.method or ""
+    console.last_ping_rtt_ms = int(result.rtt_ms) if result.rtt_ms is not None else None
+    db.add(console)
+    db.commit()
+    db.refresh(console)
+    return console
+
+
+def refresh_all_console_reachability(db: Session, settings: Settings) -> list[ConsoleConfig]:
+    get_or_create_console(db, settings)
+    out: list[ConsoleConfig] = []
+    for console in list_consoles(db):
+        if not console.enabled:
+            console.last_online = False
+            console.last_ping_at = utcnow()
+            console.last_ping_method = "disabled"
+            db.add(console)
+            db.commit()
+            db.refresh(console)
+            out.append(console)
+            continue
+        out.append(refresh_console_reachability(db, settings, console))
+    return out
+
+
+def pick_available_console(db: Session, settings: Settings, *, refresh: bool = True) -> ConsoleConfig:
+    """Choose an enabled console that is online and not already leased."""
+    get_or_create_console(db, settings)
+    consoles = list_consoles(db)
+    if refresh:
+        for c in consoles:
+            if c.enabled and (c.host or "").strip():
+                refresh_console_reachability(db, settings, c)
+        consoles = list_consoles(db)
+
+    online_free: list[ConsoleConfig] = []
+    any_enabled = False
+    any_online = False
+    for c in consoles:
+        if not c.enabled:
+            continue
+        any_enabled = True
+        if not c.last_online:
+            continue
+        any_online = True
+        if console_busy_lease(db, c.id):
+            continue
+        online_free.append(c)
+
+    if online_free:
+        return online_free[0]
+    if not any_enabled:
+        raise NoConsoleAvailableError("No consoles configured/enabled")
+    if not any_online:
+        raise NoConsoleAvailableError(
+            "No console is online (ping failed). Power on the PS5/PS4 and ensure host IP is reachable."
+        )
+    raise NoConsoleAvailableError("All online consoles are already in use (pending or active lease)")
+
+
+def apply_capture_bundle_to_console(
+    db: Session,
+    settings: Settings,
+    bundle: dict,
+    *,
+    actor: str = "system",
+) -> ConsoleConfig:
+    """Merge ActRemoteLink capture fields into console_config (not regist/morning)."""
+    console = get_or_create_console(db, settings)
+    if settings.ps5_lan_host:
+        console.host = settings.ps5_lan_host
+    elif not console.host:
+        console.host = bundle.get("host") or console.host
+
+    current = bundle.get("current") or {}
+    prepare = bundle.get("prepare_pin") or {}
+    pin_info = bundle.get("pin") or {}
+
+    account_id = (
+        pin_info.get("account_id_base64")
+        or prepare.get("account_id_base64")
+        or current.get("account_id_base64")
+        or ""
+    )
+    if account_id:
+        console.account_id = account_id
+
+    pin_raw = pin_info.get("pin_raw") or ""
+    if pin_raw:
+        console.pin = pin_raw
+
+    db.add(console)
+    audit(
+        db,
+        "console_sync_capture",
+        f"account_id_set={bool(account_id)} pin_set={bool(pin_raw)} host={console.host}",
+        actor=actor,
+    )
+    db.commit()
+    db.refresh(console)
+    return console
+
+
+async def refresh_console_from_capture(
+    db: Session,
+    settings: Settings,
+    *,
+    include_pin: bool = True,
+    actor: str = "system",
+) -> ConsoleConfig:
+    """Live-pull host/account/PIN from ps5-capture (ActRemoteLink). Raises CaptureError."""
+    bundle = await capture_bundle(settings, include_pin=include_pin)
+    return apply_capture_bundle_to_console(db, settings, bundle, actor=actor)
 
 
 def get_or_create_server_settings(db: Session) -> ServerSettings:
@@ -56,7 +256,21 @@ def get_or_create_server_settings(db: Session) -> ServerSettings:
 def resolve_tailscale_config(db: Session, settings: Settings) -> EffectiveTailscaleConfig:
     """DB values override .env when non-empty / explicitly set."""
     row = get_or_create_server_settings(db)
+    auth_key = (getattr(row, "tailscale_auth_key", "") or "").strip() or (
+        getattr(settings, "tailscale_auth_key", "") or ""
+    )
     api_key = (row.tailscale_api_key or "").strip() or settings.tailscale_api_key
+    # If someone pasted tskey-auth into the API field previously, treat it as auth key.
+    db_api = (row.tailscale_api_key or "").strip()
+    if not auth_key and db_api.startswith("tskey-auth-"):
+        auth_key = db_api
+        api_key = (settings.tailscale_api_key or "").strip()
+        row.tailscale_auth_key = db_api
+        row.tailscale_api_key = ""
+        db.commit()
+    elif not auth_key and api_key.startswith("tskey-auth-"):
+        auth_key = api_key
+        api_key = ""
     tailnet = (row.tailscale_tailnet or "").strip() or settings.tailscale_tailnet
     tag = (row.tailscale_tag or "").strip() or settings.tailscale_tag
     if row.tailscale_mock is None:
@@ -65,6 +279,7 @@ def resolve_tailscale_config(db: Session, settings: Settings) -> EffectiveTailsc
         mock = bool(row.tailscale_mock)
     public_base_url = (row.public_base_url or "").strip() or settings.public_base_url
     return EffectiveTailscaleConfig(
+        auth_key=auth_key,
         api_key=api_key,
         tailnet=tailnet or "-",
         tag=tag or "tag:chiaki-session",
@@ -73,18 +288,52 @@ def resolve_tailscale_config(db: Session, settings: Settings) -> EffectiveTailsc
     )
 
 
-def register_device(db: Session, label: str = "") -> tuple[Device, str]:
+def register_device(
+    db: Session,
+    label: str = "",
+    machine_id: str = "",
+) -> tuple[Device, str]:
+    """Register or re-bind a PC.
+
+    With ``machine_id`` (hashed MAC / machine GUID from Chiaki): same PC keeps the
+    same ``system_username`` across launches; only the device token is rotated.
+    Without it (legacy clients): always creates a new random ``chiaki-xxxxxx``.
+    """
+    mid = (machine_id or "").strip().lower()
+    lab = (label or "").strip()[:128]
     token = generate_device_token()
+
+    if mid:
+        existing = db.scalar(
+            select(Device)
+            .where(Device.machine_id == mid)
+            .where(Device.revoked.is_(False))
+            .order_by(Device.created_at.desc())
+        )
+        if existing:
+            existing.token_hash = hash_token(token)
+            if lab:
+                existing.label = lab
+            db.add(existing)
+            audit(db, "device_rebind", f"username={existing.system_username} machine_id={mid[:12]}", actor=existing.system_username)
+            db.commit()
+            db.refresh(existing)
+            return existing, token
+
     username = generate_system_username()
-    # Extremely unlikely collision; retry a few times
     for _ in range(5):
         exists = db.scalar(select(Device).where(Device.system_username == username))
         if not exists:
             break
         username = generate_system_username()
-    device = Device(token_hash=hash_token(token), system_username=username, label=label or "")
+    device = Device(
+        token_hash=hash_token(token),
+        system_username=username,
+        machine_id=mid,
+        label=lab,
+    )
     db.add(device)
-    audit(db, "device_register", f"username={username}", actor=username)
+    audit(db, "device_register", f"username={username} machine_id={mid[:12] if mid else '-'}", actor=username)
     db.commit()
     db.refresh(device)
     return device, token
@@ -112,6 +361,34 @@ def active_lease(db: Session) -> Lease | None:
     return lease
 
 
+def pending_lease(db: Session) -> Lease | None:
+    """Newest open pending request (at most one should exist)."""
+    return db.scalar(
+        select(Lease)
+        .where(Lease.status == LeaseStatus.pending)
+        .order_by(Lease.created_at.desc())
+    )
+
+
+def pending_leases(db: Session) -> list[Lease]:
+    return list(
+        db.scalars(
+            select(Lease)
+            .where(Lease.status == LeaseStatus.pending)
+            .order_by(Lease.created_at.asc())
+        ).all()
+    )
+
+
+def blocking_lease(db: Session) -> Lease | None:
+    """Legacy helper: any active/pending lease (status page 'busy' if nothing free).
+
+    With multiple consoles, prefer ``pick_available_console``; this still returns
+    the newest blocker when *no* console is free.
+    """
+    return active_lease(db) or pending_lease(db)
+
+
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -128,40 +405,169 @@ async def request_session(
     ts: TailscaleClient,
     device: Device,
 ) -> Lease:
-    current = active_lease(db)
-    if current:
-        if current.device_id == device.id:
-            # Same device reclaiming / refreshing active lease: reissue is not done; return existing
-            return current
-        holder = db.get(Device, current.device_id)
-        raise BusyError(current, holder.system_username if holder else "unknown")
+    """Create a pending lease on an available online console (no time start yet).
 
-    console = get_or_create_console(db, settings)
-    if not console.host or not console.rp_regist_key or not console.rp_key:
-        raise ConfigError("console not configured")
+    Flow: pick free+online console → pending (waiting for admin minutes) → approve.
+    Does NOT capture PIN or hand Tailscale keys — that happens on admin approve.
+    """
+    del ts  # keys handed only on approve
+
+    # Same device already has active/pending → return it
+    mine_active = db.scalar(
+        select(Lease)
+        .where(Lease.device_id == device.id)
+        .where(Lease.status == LeaseStatus.active)
+        .order_by(Lease.starts_at.desc())
+    )
+    if mine_active:
+        return mine_active
+    mine_pending = db.scalar(
+        select(Lease)
+        .where(Lease.device_id == device.id)
+        .where(Lease.status == LeaseStatus.pending)
+        .order_by(Lease.created_at.desc())
+    )
+    if mine_pending:
+        return mine_pending
+
+    try:
+        console = pick_available_console(db, settings, refresh=True)
+    except NoConsoleAvailableError:
+        # If every console is held by someone else, surface busy with that lease.
+        blocker = blocking_lease(db)
+        if blocker:
+            holder = db.get(Device, blocker.device_id)
+            raise BusyError(blocker, holder.system_username if holder else "unknown") from None
+        raise
 
     minutes = console.default_lease_minutes or settings.session_default_minutes
     starts = utcnow()
-    ends = starts + timedelta(minutes=minutes)
-    hostname = device.system_username
-
-    auth = await ts.create_auth_key(hostname=hostname, expires_at=ends, description=f"lease-{device.system_username}")
+    ends = starts + timedelta(minutes=minutes)  # placeholder until approve sets real window
     lease = Lease(
         device_id=device.id,
-        status=LeaseStatus.active,
+        console_id=console.id,
+        status=LeaseStatus.pending,
         starts_at=starts,
         ends_at=ends,
-        last_heartbeat_at=starts,
-        assigned_hostname=hostname,
-        tailscale_auth_key_id=auth.key_id,
+        assigned_hostname=device.system_username,
     )
     db.add(lease)
-    audit(db, "lease_grant", f"lease={lease.id} device={device.system_username}", actor=device.system_username)
+    audit(
+        db,
+        "lease_request",
+        f"lease={lease.id} device={device.system_username} console={console.id}:{console.nickname}",
+        actor=device.system_username,
+    )
     db.commit()
     db.refresh(lease)
-    # Stash plaintext auth key on the instance for response (not persisted)
-    lease._auth_key_plaintext = auth.key  # type: ignore[attr-defined]
     return lease
+
+
+async def approve_lease(
+    db: Session,
+    settings: Settings,
+    ts: TailscaleClient,
+    lease: Lease,
+    *,
+    minutes: int,
+    actor: str = "admin",
+) -> Lease:
+    """Admin accepts a pending request: re-check console online, capture PIN, hand auth key."""
+    if lease.status != LeaseStatus.pending:
+        raise NotFoundError("lease is not pending")
+
+    console = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
+    if not console:
+        console = get_or_create_console(db, settings)
+        lease.console_id = console.id
+
+    # Console must still be online before we start the timed lease.
+    refresh_console_reachability(db, settings, console)
+    if not console.last_online:
+        raise ConfigError(
+            f"Console {console.nickname} ({console.host}) is offline — cannot allocate time. "
+            "Power it on and retry Accept."
+        )
+
+    other = console_busy_lease(db, console.id)
+    if other and other.id != lease.id:
+        holder = db.get(Device, other.device_id)
+        raise BusyError(other, holder.system_username if holder else "unknown")
+
+    # ActRemoteLink capture for PS5 only (PS4 Pro uses stored keys / manual fields).
+    if (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value:
+        try:
+            await refresh_console_from_capture(
+                db,
+                settings,
+                include_pin=True,
+                actor=actor,
+            )
+            db.refresh(console)
+        except CaptureError:
+            has_stream_keys = bool(console.rp_regist_key and console.rp_key)
+            has_regist_inputs = bool(console.host and console.account_id and console.pin)
+            if not (has_stream_keys or has_regist_inputs):
+                raise ConfigError(
+                    "PS5 capture failed and console is incomplete "
+                    "(need bin loader :9021 / agent :31337, or host + PSN Account-ID + Remote Play PIN, "
+                    "or pre-saved regist/morning)"
+                ) from None
+
+    has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
+    has_regist_inputs = bool(console.host and console.account_id and console.pin)
+    if not (has_stream_keys or has_regist_inputs):
+        raise ConfigError(
+            "console not configured — need Host + PSN Account-ID + Remote Play PIN "
+            "(from capture) or saved regist/morning keys"
+        )
+
+    device = db.get(Device, lease.device_id)
+    hostname = lease.assigned_hostname or (device.system_username if device else "chiaki-client")
+    starts = utcnow()
+    ends = starts + timedelta(minutes=max(1, minutes))
+
+    try:
+        auth = await ts.create_auth_key(
+            hostname=hostname,
+            expires_at=ends,
+            description=f"lease-{hostname}",
+        )
+    except Exception as exc:
+        raise ConfigError(f"Tailscale auth key mint failed: {exc}") from exc
+
+    lease.status = LeaseStatus.active
+    lease.starts_at = starts
+    lease.ends_at = ends
+    lease.last_heartbeat_at = starts
+    lease.assigned_hostname = hostname
+    lease.tailscale_auth_key_id = auth.key_id
+    stash_auth_key(lease.id, auth.key)
+    lease._auth_key_plaintext = auth.key  # type: ignore[attr-defined]
+
+    audit(
+        db,
+        "lease_approve",
+        f"lease={lease.id} minutes={minutes} device={hostname}",
+        actor=actor,
+    )
+    db.commit()
+    db.refresh(lease)
+    return lease
+
+
+async def deny_lease(
+    db: Session,
+    lease: Lease,
+    *,
+    actor: str = "admin",
+) -> None:
+    if lease.status != LeaseStatus.pending:
+        raise NotFoundError("lease is not pending")
+    lease.status = LeaseStatus.revoked
+    take_auth_key(lease.id)
+    audit(db, "lease_deny", f"lease={lease.id}", actor=actor)
+    db.commit()
 
 
 async def end_lease(
@@ -172,9 +578,16 @@ async def end_lease(
     status: LeaseStatus = LeaseStatus.ended,
     actor: str = "system",
 ) -> None:
+    if lease.status == LeaseStatus.pending:
+        lease.status = status if status != LeaseStatus.ended else LeaseStatus.revoked
+        take_auth_key(lease.id)
+        audit(db, f"lease_{lease.status.value}", f"lease={lease.id}", actor=actor)
+        db.commit()
+        return
     if lease.status != LeaseStatus.active:
         return
     lease.status = status
+    take_auth_key(lease.id)
     await ts.revoke_auth_key(lease.tailscale_auth_key_id)
     await ts.delete_device_by_hostname(lease.assigned_hostname)
     audit(db, f"lease_{status.value}", f"lease={lease.id}", actor=actor)

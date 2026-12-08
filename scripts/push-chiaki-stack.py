@@ -178,17 +178,29 @@ if [ -d /tmp/auto_capture ]; then
 fi
 if [ -f /tmp/chiaki-ps5.env.bak ]; then mv /tmp/chiaki-ps5.env.bak "$STACK/.env"; fi
 if [ ! -f "$STACK/.env" ] && [ -f "$STACK/.env.example" ]; then cp "$STACK/.env.example" "$STACK/.env"; fi
-# Stop legacy standalone compose + clear fixed container_name conflicts
+
+echo "cleaning old chiaki residue (containers/images; keep .env + session-data volume)..."
+# Legacy standalone stack (old path) — stop and remove the directory so it cannot shadow ports.
 if [ -d /opt/chiaki-session-server ]; then
-  (cd /opt/chiaki-session-server && docker compose down 2>/dev/null || true)
+  (cd /opt/chiaki-session-server && docker compose down --remove-orphans 2>/dev/null || true)
+  rm -rf /opt/chiaki-session-server
+  echo "removed /opt/chiaki-session-server"
 fi
+# Tear down project containers + orphans (do NOT use -v — preserves Tailscale/console SQLite).
 docker compose -p "$NAME" down --remove-orphans 2>/dev/null || true
 for c in chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do
   docker rm -f "$c" 2>/dev/null || true
 done
+# Drop previous image tags so the next build cannot reuse a stale :latest by accident.
+docker image rm -f chiaki-session-server:latest chiaki-ps5-capture:latest 2>/dev/null || true
+# Dangling layers from prior rebuilds
+docker image prune -f >/dev/null 2>&1 || true
+
 cd "$STACK"
-echo "building chiaki-ps5 (online pip)..."
-docker compose -p "$NAME" up -d --build
+echo "building chiaki-ps5 (fresh images, no cache)..."
+docker compose -p "$NAME" build --no-cache --pull session-server ps5-capture
+# Recreate containers from the images we just built (no second --build that can confuse cache).
+docker compose -p "$NAME" up -d --force-recreate --remove-orphans
 docker compose -p "$NAME" ps
 rm -f {remote_tar}
 rm -rf /tmp/chiaki-stack /tmp/session-server /tmp/auto_capture

@@ -50,7 +50,7 @@ Set at least:
 - `ADMIN_SESSION_SECRET`
 - `TAILSCALE_API_KEY`
 - `TAILSCALE_TAILNET`
-- `PUBLIC_BASE_URL=http://192.168.1.7:18080`
+- `PUBLIC_BASE_URL=https://cloudps5.knightflix.in`
 
 ## 4. Deploy fresh builds
 
@@ -73,11 +73,11 @@ Remove-Item Env:CHROMEBOX_SSH_PASS
 ./scripts/deploy-session-server.sh
 ```
 
-Smoke check: `http://192.168.1.7:18080/health` and admin UI `/` (container port 8080 is published as host **18080** because 8080 is often occupied on the Chromebox).
+Smoke check: `https://cloudps5.knightflix.in/health` (or LAN `http://192.168.1.7:18080/health`). Container port 8080 is published as host **18080**.
 
 ## 5. Configure PS5 secrets (admin UI)
 
-1. Open `http://192.168.1.7:18080/`
+1. Open `https://cloudps5.knightflix.in/`
 2. Login with `ADMIN_PASSWORD`
 3. Enter PS5 host (LAN IP reachable via subnet route), `rp_regist_key`, `rp_key`/morning, default lease minutes
 4. Save — clients never store these values
@@ -85,5 +85,5 @@ Smoke check: `http://192.168.1.7:18080/health` and admin UI `/` (container port 
 ## 6. Client PCs
 
 1. Install Tailscale.
-2. Build/run Chiaki-ng with managed session URL, e.g. `--session-server http://192.168.1.7:18080`
+2. Build/run Chiaki-ng with managed session URL, e.g. `--session-server https://cloudps5.knightflix.in`
 3. First launch registers a device (`system_username` like `chiaki-a1b2c3`) — revoke anytime from the admin UI.

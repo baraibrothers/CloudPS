@@ -70,3 +70,5 @@ third-party/curl/
 third-party/gf-complete/
 third-party/jerasure/
 third-party/nanopb/
+scripts/chiaki-config.cache.json
+session-server/app/build_stamp.txt

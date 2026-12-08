@@ -1,2 +1,7 @@
 /test/*.inl linguist-generated=true
 /lib/*.h linguist-language=C
+
+# Windows scripts must stay CRLF — LF-only .bat files break CMD ("'tlocal' is not recognized").
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=lf

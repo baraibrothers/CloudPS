@@ -73,8 +73,32 @@ def init_db() -> None:
     if engine.url.drivername.startswith("sqlite"):
         with engine.begin() as conn:
             cols = {row[1] for row in conn.execute(text("PRAGMA table_info(console_config)"))}
-            if "account_id" not in cols:
-                conn.execute(text("ALTER TABLE console_config ADD COLUMN account_id VARCHAR(64) DEFAULT ''"))
+            console_alters = {
+                "account_id": "ALTER TABLE console_config ADD COLUMN account_id VARCHAR(64) DEFAULT ''",
+                "kind": "ALTER TABLE console_config ADD COLUMN kind VARCHAR(32) DEFAULT 'ps5'",
+                "enabled": "ALTER TABLE console_config ADD COLUMN enabled BOOLEAN DEFAULT 1",
+                "last_online": "ALTER TABLE console_config ADD COLUMN last_online BOOLEAN DEFAULT 0",
+                "last_ping_at": "ALTER TABLE console_config ADD COLUMN last_ping_at DATETIME",
+                "last_ping_method": "ALTER TABLE console_config ADD COLUMN last_ping_method VARCHAR(64) DEFAULT ''",
+                "last_ping_rtt_ms": "ALTER TABLE console_config ADD COLUMN last_ping_rtt_ms INTEGER",
+            }
+            for col, sql in console_alters.items():
+                if col not in cols:
+                    conn.execute(text(sql))
+            leases_exists = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='leases'")
+            ).fetchone()
+            if leases_exists:
+                lease_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(leases)"))}
+                if "console_id" not in lease_cols:
+                    conn.execute(text("ALTER TABLE leases ADD COLUMN console_id INTEGER"))
+            dev_exists = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='devices'")
+            ).fetchone()
+            if dev_exists:
+                dev_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}
+                if "machine_id" not in dev_cols:
+                    conn.execute(text("ALTER TABLE devices ADD COLUMN machine_id VARCHAR(128) DEFAULT ''"))
             # server_settings created via create_all; ensure columns if an older empty table exists
             ss_exists = conn.execute(
                 text("SELECT name FROM sqlite_master WHERE type='table' AND name='server_settings'")
@@ -82,6 +106,7 @@ def init_db() -> None:
             if ss_exists:
                 ss_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(server_settings)"))}
                 alters = {
+                    "tailscale_auth_key": "ALTER TABLE server_settings ADD COLUMN tailscale_auth_key TEXT DEFAULT ''",
                     "tailscale_api_key": "ALTER TABLE server_settings ADD COLUMN tailscale_api_key TEXT DEFAULT ''",
                     "tailscale_tailnet": "ALTER TABLE server_settings ADD COLUMN tailscale_tailnet VARCHAR(255) DEFAULT ''",
                     "tailscale_tag": "ALTER TABLE server_settings ADD COLUMN tailscale_tag VARCHAR(128) DEFAULT ''",

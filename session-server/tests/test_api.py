@@ -15,6 +15,20 @@ def _auth(token: str) -> dict:
     return {"X-Device-Token": token}
 
 
+def _request_and_approve(client: TestClient, token: str, minutes: int = 30) -> dict:
+    """Client requests → pending 202 → admin approves → client receives grant 200."""
+    pending = client.post("/v1/sessions/request", headers=_auth(token))
+    assert pending.status_code == 202, pending.text
+    lease_id = pending.json()["lease_id"]
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    appr = client.post(f"/v1/admin/leases/{lease_id}/approve", json={"minutes": minutes})
+    assert appr.status_code == 200, appr.text
+    assert appr.json()["status"] == "active"
+    granted = client.post("/v1/sessions/request", headers=_auth(token))
+    assert granted.status_code == 200, granted.text
+    return granted.json()
+
+
 def test_health(client: TestClient):
     resp = client.get("/health")
     assert resp.status_code == 200
@@ -31,25 +45,99 @@ def test_register_device_unique_username(client: TestClient, registered_device: 
     assert other["token"] != registered_device["token"]
 
 
-def test_grant_and_busy(client: TestClient, registered_device: dict):
+def test_request_fails_when_console_offline(client: TestClient, registered_device: dict, monkeypatch):
+    from app.console_probe import ProbeResult
+
+    monkeypatch.setattr(
+        "app.services.probe_console_host",
+        lambda host, capture_url="": ProbeResult(online=False, method="test", detail="down"),
+    )
+    resp = client.post("/v1/sessions/request", headers=_auth(registered_device["token"]))
+    assert resp.status_code == 503
+    assert "online" in resp.json()["detail"].lower() or "console" in resp.json()["detail"].lower()
+
+
+def test_admin_consoles_status(client: TestClient):
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    rows = client.get("/v1/admin/consoles?refresh=true").json()
+    assert isinstance(rows, list) and len(rows) >= 1
+    assert rows[0]["host"]
+    assert "available" in rows[0]
+    assert rows[0]["kind"] == "ps5"
+
+
+def test_register_same_machine_id_keeps_username(client: TestClient):
+    first = client.post(
+        "/v1/devices/register",
+        json={"label": "DESKTOP-A", "machine_id": "abc123macfingerprint"},
+    ).json()
+    second = client.post(
+        "/v1/devices/register",
+        json={"label": "DESKTOP-A", "machine_id": "abc123macfingerprint"},
+    ).json()
+    assert first["system_username"] == second["system_username"]
+    assert first["device_id"] == second["device_id"]
+    assert first["token"] != second["token"]  # token rotates; identity stays
+
+    other_pc = client.post(
+        "/v1/devices/register",
+        json={"label": "DESKTOP-B", "machine_id": "differentfingerprint"},
+    ).json()
+    assert other_pc["system_username"] != first["system_username"]
+
+
+def test_pending_approve_and_busy(client: TestClient, registered_device: dict):
     token_a = registered_device["token"]
     device_b = client.post("/v1/devices/register", json={"label": "b"}).json()
 
-    granted = client.post("/v1/sessions/request", headers=_auth(token_a))
-    assert granted.status_code == 200
-    body = granted.json()
-    assert "lease_id" in body
-    assert body["ps5"]["host"] == "100.64.0.10"
-    assert body["ps5"]["regist_key"] == "registkeytest"
-    assert body["tailscale"]["auth_key"].startswith("tskey-auth-mock-")
-    assert body["tailscale"]["hostname"] == body["system_username"]
+    pending = client.post("/v1/sessions/request", headers=_auth(token_a))
+    assert pending.status_code == 202
+    body = pending.json()
+    assert body["status"] == "pending"
+    assert body["lease_id"]
+    assert body.get("console_nickname") == "PS5-TEST"
+    lease_id = body["lease_id"]
 
+    # Same device still pending
+    again = client.post("/v1/sessions/request", headers=_auth(token_a))
+    assert again.status_code == 202
+    assert again.json()["lease_id"] == lease_id
+
+    # Other device blocked while pending
     busy = client.post("/v1/sessions/request", headers=_auth(device_b["token"]))
     assert busy.status_code == 409
-    busy_body = busy.json()
-    assert busy_body["busy"] is True
-    assert busy_body["seconds_remaining"] > 0
-    assert busy_body["holder_username"] == registered_device["system_username"]
+    assert busy.json()["holder_username"] == registered_device["system_username"]
+
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    appr = client.post(f"/v1/admin/leases/{lease_id}/approve", json={"minutes": 45})
+    assert appr.status_code == 200
+    assert appr.json()["status"] == "active"
+    assert appr.json()["seconds_remaining"] > 40 * 60
+
+    granted = client.post("/v1/sessions/request", headers=_auth(token_a))
+    assert granted.status_code == 200
+    g = granted.json()
+    assert g["ps5"]["host"] == "100.64.0.10"
+    assert g["ps5"]["regist_key"] == "registkeytest"
+    assert g["tailscale"]["auth_key"].startswith("tskey-auth-mock-")
+    assert g["tailscale"]["hostname"] == g["system_username"]
+
+    busy2 = client.post("/v1/sessions/request", headers=_auth(device_b["token"]))
+    assert busy2.status_code == 409
+    assert busy2.json()["seconds_remaining"] > 0
+
+
+def test_admin_deny_pending(client: TestClient, registered_device: dict):
+    pending = client.post("/v1/sessions/request", headers=_auth(registered_device["token"]))
+    assert pending.status_code == 202
+    lease_id = pending.json()["lease_id"]
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    deny = client.post(f"/v1/admin/leases/{lease_id}/deny")
+    assert deny.status_code == 200
+    assert client.get("/v1/sessions/status").json()["busy"] is False
+    # Can request again after deny
+    again = client.post("/v1/sessions/request", headers=_auth(registered_device["token"]))
+    assert again.status_code == 202
 
 
 def test_status_endpoint(client: TestClient, registered_device: dict):
@@ -62,7 +150,7 @@ def test_status_endpoint(client: TestClient, registered_device: dict):
 
 
 def test_heartbeat_and_extend(client: TestClient, registered_device: dict, db: Session):
-    granted = client.post("/v1/sessions/request", headers=_auth(registered_device["token"])).json()
+    granted = _request_and_approve(client, registered_device["token"])
     lease_id = granted["lease_id"]
     ends_before = granted["ends_at"]
 
@@ -70,9 +158,7 @@ def test_heartbeat_and_extend(client: TestClient, registered_device: dict, db: S
     assert hb.status_code == 200
     assert hb.json()["lease_id"] == lease_id
 
-    # Admin login + extend via API
-    login = client.post("/v1/admin/login", json={"password": "test-admin"})
-    assert login.status_code == 200
+    # Already logged in via approve helper; extend via API
     ext = client.post(f"/v1/admin/leases/{lease_id}/extend", json={"extra_minutes": 10})
     assert ext.status_code == 200
     assert ext.json()["seconds_remaining"] >= hb.json()["seconds_remaining"]
@@ -82,9 +168,8 @@ def test_heartbeat_and_extend(client: TestClient, registered_device: dict, db: S
 
 
 def test_admin_revoke_calls_end(client: TestClient, registered_device: dict):
-    granted = client.post("/v1/sessions/request", headers=_auth(registered_device["token"])).json()
+    granted = _request_and_approve(client, registered_device["token"])
     lease_id = granted["lease_id"]
-    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
     rev = client.post(f"/v1/admin/leases/{lease_id}/revoke")
     assert rev.status_code == 200
     status = client.get("/v1/sessions/status").json()
@@ -92,7 +177,7 @@ def test_admin_revoke_calls_end(client: TestClient, registered_device: dict):
 
 
 def test_end_session(client: TestClient, registered_device: dict):
-    granted = client.post("/v1/sessions/request", headers=_auth(registered_device["token"])).json()
+    granted = _request_and_approve(client, registered_device["token"])
     end = client.post(f"/v1/sessions/{granted['lease_id']}/end", headers=_auth(registered_device["token"]))
     assert end.status_code == 200
     assert client.get("/v1/sessions/status").json()["busy"] is False
@@ -158,36 +243,46 @@ def test_admin_tailscale_settings_api(client: TestClient):
 
     before = client.get("/v1/admin/tailscale").json()
     assert before["status"] == "mock"
+    assert before["has_auth_key"] is False
     assert before["has_api_key"] is False
     assert "api_key" not in before
     assert "tailscale_api_key" not in before
+    assert "tailscale_auth_key" not in before
 
+    # Auth-key mode: tskey-auth alone is enough (no API token / tailnet required)
     put = client.put(
         "/v1/admin/tailscale",
         json={
-            "tailscale_api_key": "tskey-api-test-secret",
-            "tailscale_tailnet": "example.com",
-            "tailscale_tag": "tag:chiaki-session",
+            "tailscale_auth_key": "tskey-auth-test-reusable",
             "tailscale_mock": False,
             "public_base_url": "https://sessions.example.com",
         },
     )
     assert put.status_code == 200
     body = put.json()
-    assert body["has_api_key"] is True
-    assert body["tailscale_tailnet"] == "example.com"
-    assert body["public_base_url"] == "https://sessions.example.com"
+    assert body["has_auth_key"] is True
+    assert body["mode"] == "auth_key"
     assert body["status"] == "configured"
-    assert body["source"] in ("database", "mixed")
-    assert "tskey-api-test-secret" not in str(body)
+    assert body["public_base_url"] == "https://sessions.example.com"
+    assert "tskey-auth-test-reusable" not in str(body)
 
-    # Blank key keeps previous
+    # Blank auth key keeps previous
     keep = client.put(
         "/v1/admin/tailscale",
-        json={"tailscale_api_key": "", "tailscale_tailnet": "example.com", "tailscale_mock": False},
+        json={"tailscale_auth_key": "", "tailscale_mock": False},
     )
     assert keep.status_code == 200
-    assert keep.json()["has_api_key"] is True
+    assert keep.json()["has_auth_key"] is True
+    assert keep.json()["status"] == "configured"
+
+    # Mis-paste: auth key into API field still stores as auth key
+    mis = client.put(
+        "/v1/admin/tailscale",
+        json={"tailscale_api_key": "tskey-auth-from-api-field", "tailscale_mock": False},
+    )
+    assert mis.status_code == 200
+    assert mis.json()["has_auth_key"] is True
+    assert mis.json()["mode"] == "auth_key"
 
 
 def test_admin_tailscale_form_html(client: TestClient):
@@ -195,19 +290,73 @@ def test_admin_tailscale_form_html(client: TestClient):
     page = client.get("/")
     assert page.status_code == 200
     assert b"Tailscale (for Chiaki clients)" in page.content
+    assert b"Pending requests" in page.content
+    assert b"tskey-auth" in page.content
     saved = client.post(
         "/tailscale",
         data={
-            "tailscale_api_key": "tskey-api-from-form",
+            "tailscale_auth_key": "tskey-auth-from-form",
             "tailscale_tailnet": "form.net",
             "tailscale_tag": "tag:chiaki-session",
             "public_base_url": "http://192.168.1.7:18080",
-            "tailscale_mock_mode": "mock",
+            "tailscale_mock_mode": "real",
         },
         follow_redirects=False,
     )
     assert saved.status_code == 303
     ts = client.get("/v1/admin/tailscale").json()
-    assert ts["has_api_key"] is True
+    assert ts["has_auth_key"] is True
+    assert ts["mode"] == "auth_key"
     assert ts["tailscale_tailnet"] == "form.net"
-    assert ts["status"] == "mock"
+    assert ts["status"] == "configured"
+
+
+def test_dashboard_shows_pending(client: TestClient, registered_device: dict):
+    pending = client.post("/v1/sessions/request", headers=_auth(registered_device["token"]))
+    assert pending.status_code == 202
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    page = client.get("/")
+    assert page.status_code == 200
+    assert b"WAITING" in page.content
+    assert registered_device["system_username"].encode() in page.content
+    assert b"Accept" in page.content
+
+
+def test_approve_with_account_pin_without_regist(client: TestClient, registered_device: dict, db: Session):
+    """Capture-style grant: host + PSN Account-ID + PIN is enough; client may ephemeral-regist."""
+    from app.services import get_or_create_console
+    from app.config import get_settings
+
+    console = get_or_create_console(db, get_settings())
+    console.rp_regist_key = ""
+    console.rp_key = ""
+    console.account_id = "FzQGQkZwAQA="
+    console.pin = "12345678"
+    console.host = "100.64.0.10"
+    db.commit()
+
+    token = registered_device["token"]
+    pending = client.post("/v1/sessions/request", headers=_auth(token))
+    assert pending.status_code == 202
+    lease_id = pending.json()["lease_id"]
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    appr = client.post(f"/v1/admin/leases/{lease_id}/approve", json={"minutes": 20})
+    assert appr.status_code == 200, appr.text
+    granted = client.post("/v1/sessions/request", headers=_auth(token))
+    assert granted.status_code == 200, granted.text
+    body = granted.json()
+    assert body["ps5"]["account_id"] == "FzQGQkZwAQA="
+    assert body["ps5"]["pin"] == "12345678"
+    assert body["ps5"]["regist_key"] == ""
+    assert body["tailscale"]["auth_key"].startswith("tskey-auth-mock-")
+
+    # Client uploads ephemeral regist result
+    up = client.post(
+        f"/v1/sessions/{body['lease_id']}/regist-keys",
+        headers=_auth(token),
+        json={"regist_key": "registfromclient", "morning": "bW9ybmluZ2Zyb21jbGk="},
+    )
+    assert up.status_code == 200
+    assert up.json()["stored"] is True
+    db.refresh(console)
+    assert console.rp_regist_key == "registfromclient"

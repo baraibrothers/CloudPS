@@ -4,41 +4,51 @@ Use this when multiple PCs share one PS5 and you want the Chromebox web server t
 
 ## Components
 
-1. **session-server** (Docker on Chromebox `192.168.1.7:18080`) — admin UI + API
-2. **Tailscale** — Chromebox advertises the PS5 LAN subnet; clients join with ephemeral auth keys
+1. **session-server** (public `https://cloudps5.knightflix.in`, LAN `192.168.1.7:18080`) — admin UI + API
+2. **Tailscale** — Chromebox advertises the PS5 LAN subnet; clients join with a stored auth key
 3. **Chiaki-ng** — `--session-server <url>` (works with or without `--opengl`)
 
 ## Operator setup
 
 1. Follow [Chromebox setup](../../scripts/setup-chromebox-ssh.md)
 2. Deploy with `scripts/push-chiaki-stack.bat` (stack `chiaki-ps5`)
-3. Open the admin UI at `http://192.168.1.7:18080/`
+3. Open the admin UI at `https://cloudps5.knightflix.in/` (LAN fallback `http://192.168.1.7:18080/`)
 4. **PS5 console config**: host / `rp_regist_key` / morning (`rp_key`) / PIN / default lease minutes
-5. **Tailscale (for Chiaki clients)**: paste a Tailscale **API access token** (`tskey-api-…`), set tailnet + tag, mode = Real. Optional: set Public base URL (LAN now, HTTPS domain later).  
-   You can also seed the same values in `/opt/chiaki-ps5/.env`; the dashboard **overrides** `.env` when saved.
-6. On each client PC: launch Chiaki with `--session-server http://192.168.1.7:18080`  
-   (Windows clients auto-start Tailscale, then join with a **one-time** auth key minted by the server)
+5. **Tailscale (for Chiaki clients)**: paste a Tailscale **auth key** (`tskey-auth-…`) — prefer **reusable + ephemeral + preauthorized** (tag optional). Set Mode = Real. Set **Public base URL** to `https://cloudps5.knightflix.in`.  
+   No API access token (`tskey-api-…`) is required for clients to join. You can also seed `TAILSCALE_AUTH_KEY` in `/opt/chiaki-ps5/.env`; the dashboard **overrides** `.env` when saved.
+6. On each client PC: run `Chiaki-PS5.bat` (not bare `chiaki.exe`). The launcher fetches  
+   `chiaki.sessionServerUrl` from the shared Knightflix config  
+   [`Button.json`](https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/Button.json)  
+   (fallback `https://cloudps5.knightflix.in`), installs/starts Tailscale, then joins with the  
+   **auth key** the server hands out on grant. Change the session URL in that JSON without rebuilding the client.
 
 ## Behaviour
 
 - First launch registers a device and shows a unique `system_username` (e.g. `chiaki-a1b2c3`)
-- Session request returns PS5 config + Tailscale auth key **in memory only** (nothing permanent in Chiaki.conf)
-- If PS5 is busy, client shows countdown until the active lease ends
+- Session request only succeeds if a console is **online** (host IP reachable) and free; it reserves that console and creates a **pending** lease (`HTTP 202`). If the PS5 is offline → `503` (no time allocation).
+- Dashboard **Consoles** table shows live AVAILABLE / IN USE / OFFLINE (refreshed by ping).
+- Admin **Accept** (set minutes) → re-checks console online, captures PIN (PS5), hands the stored Tailscale auth key, activates the lease
+- Chiaki polls until grant (`HTTP 200`), then joins Tailscale and streams (secrets **in memory only**)
+- Admin can **Deny** a pending request (no PIN / no Tailscale key)
+- Multiple consoles: kinds `ps5` / `ps4_pro` (`POST /v1/admin/consoles`); today typically one PS5
+- If another device holds pending/active, client shows busy
 - During an active session, Chiaki shows reminders at **10 / 5 / 2 / 1 minutes** left
-- Admin can **+15 / +30 min** or **Revoke** from the dashboard
-- On quit / expiry / revoke: Chiaki stops the stream, ends the lease, and **disconnects Tailscale** (`logout` + `down`). Tailscale stays disconnected until the next lease grant joins again with a fresh auth key.
+- Admin can **+15 / +30 min** or **Revoke** an active lease
+- On quit / expiry / revoke: Chiaki stops the stream, ends the lease, and **disconnects Tailscale** (`logout` + `down`)
 
 ## PS5 auto-capture
 
-`ps5-capture` (`auto_capture/`, host port **18082**) talks to the console ActRemoteLink agent and can fill account id + PIN.
+`ps5-capture` (`auto_capture/`, host port **18082**) talks to the console ActRemoteLink agent and fills account id + PIN.
 
-Admin sync (after capture is up):
+Capture runs on **admin Accept** (not when the client first opens the app). Flow: `start` → `current` → `prepare-pin` → `pin`.
+
+Admin can still force a sync:
 
 ```http
 POST /v1/admin/console/sync-from-capture?include_pin=true
 ```
 
-You still need `rp_regist_key` + morning (`rp_key`) stored on the server from a completed Chiaki registration. Local test notes: `auto_capture/README.md`.
+Capture supplies **Host**, **PSN Account-ID**, and **Remote Play PIN** (same labels as Chiaki’s register screen). Chiaki can then **ephemeral-register** in memory (does not save to Chiaki.conf) and stream. After the first success it uploads regist/morning to the server so later leases skip re-register. You may still paste regist/morning manually if you already have them. Tailnet must be real (not `example.com`), Mode=Real, ACL tag allowed. PS5 bin loader on **:9021**. Local checklist: `auto_capture/README.md`.
 
 ## Security (client must not keep secrets)
 

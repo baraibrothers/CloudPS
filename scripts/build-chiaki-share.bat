@@ -1,41 +1,123 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0\.."
 
-rem Self-elevate for first-time tool installs (VS Build Tools, Vulkan SDK, etc.)
-rem Skip elevation when packaging only or when CHIAKI_NO_ELEVATE=1
+rem ---------------------------------------------------------------------------
+rem Self-elevate ONLY when tools likely need Admin install.
+rem Rebuilds (cmake already present) stay in THIS console so errors are visible.
+rem Force UAC:   set CHIAKI_FORCE_ELEVATE=1
+rem Skip UAC:    set CHIAKI_NO_ELEVATE=1
+rem Log always:  dist\build-chiaki-share-latest.log
+rem ---------------------------------------------------------------------------
+
+set "LOG_DIR=%CD%\dist"
+set "LOG_FILE=%LOG_DIR%\build-chiaki-share-latest.log"
+if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" >nul 2>&1
+
 net session >nul 2>&1
-if %ERRORLEVEL% neq 0 (
-  echo %*|findstr /I /C:"-PackageOnly" >nul && goto :run
-  if /I "%CHIAKI_NO_ELEVATE%"=="1" goto :run
-  echo Requesting Administrator privileges for install/build...
-  rem Start-Process rejects empty -ArgumentList; only pass args when present.
-  if "%~1"=="" (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-      "try { $p = Start-Process -FilePath '%~f0' -Verb RunAs -WorkingDirectory '%cd%' -Wait -PassThru; exit $p.ExitCode } catch { exit 1 }"
-  ) else (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-      "try { $p = Start-Process -FilePath '%~f0' -Verb RunAs -WorkingDirectory '%cd%' -ArgumentList @('%*') -Wait -PassThru; exit $p.ExitCode } catch { exit 1 }"
-  )
-  exit /b %ERRORLEVEL%
+set "IS_ADMIN=%ERRORLEVEL%"
+
+rem Package-only never needs elevation for tool install
+echo %*|findstr /I /C:"-PackageOnly" >nul
+if %ERRORLEVEL% equ 0 goto :run
+
+if /I "%CHIAKI_NO_ELEVATE%"=="1" goto :run
+if /I "%CHIAKI_FORCE_ELEVATE%"=="1" goto :maybe_elevate
+
+rem Tools already installed? Stay unelevated so Cursor/terminal shows the build.
+where cmake >nul 2>&1
+if %ERRORLEVEL% equ 0 (
+  echo cmake found on PATH — building without UAC elevation ^(set CHIAKI_FORCE_ELEVATE=1 to force^).
+  goto :run
 )
+
+:maybe_elevate
+if "%IS_ADMIN%"=="0" goto :run
+
+echo.
+echo Requesting Administrator privileges ^(first-time tool install / forced^)...
+echo If you Cancel the UAC prompt, this script exits without building.
+echo Full log will be written to:
+echo   %LOG_FILE%
+echo.
+
+rem Elevated child writes the same log; keep a marker for the parent.
+set "ELEV_MARKER=%LOG_DIR%\build-chiaki-share-elev.exit"
+del /f /q "%ELEV_MARKER%" >nul 2>&1
+
+if "%~1"=="" (
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+    "try { $p = Start-Process -FilePath '%~f0' -Verb RunAs -WorkingDirectory '%CD%' -Wait -PassThru; Set-Content -Path '%ELEV_MARKER%' -Value $p.ExitCode -Encoding ASCII; exit $p.ExitCode } catch { Set-Content -Path '%ELEV_MARKER%' -Value 'uac-cancelled' -Encoding ASCII; Write-Host 'UAC cancelled or elevation failed.' -ForegroundColor Red; exit 1 }"
+) else (
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+    "try { $p = Start-Process -FilePath '%~f0' -Verb RunAs -WorkingDirectory '%CD%' -ArgumentList @('%*') -Wait -PassThru; Set-Content -Path '%ELEV_MARKER%' -Value $p.ExitCode -Encoding ASCII; exit $p.ExitCode } catch { Set-Content -Path '%ELEV_MARKER%' -Value 'uac-cancelled' -Encoding ASCII; Write-Host 'UAC cancelled or elevation failed.' -ForegroundColor Red; exit 1 }"
+)
+set ERR=%ERRORLEVEL%
+if exist "%ELEV_MARKER%" (
+  echo.
+  echo Elevation finished. Marker:
+  type "%ELEV_MARKER%"
+)
+if exist "%LOG_FILE%" (
+  echo.
+  echo ----- last 40 lines of %LOG_FILE% -----
+  powershell.exe -NoProfile -Command "Get-Content -LiteralPath '%LOG_FILE%' -Tail 40"
+  echo ----- end log -----
+)
+if %ERR% neq 0 (
+  echo.
+  echo build-chiaki-share failed with exit code %ERR%
+  echo Tip: set CHIAKI_NO_ELEVATE=1 and re-run to build in this window without UAC.
+  if not defined CHIAKI_NO_PAUSE pause
+)
+exit /b %ERR%
+
 :run
 
 echo.
 echo Chiaki full install + build + package
+echo Log: %LOG_FILE%
 echo This can take a long time on first run.
 echo.
 
+rem -File keeps %%* argument parsing correct; transcript inside the .ps1 writes the log.
+set "CHIAKI_SHARE_LOG=%LOG_FILE%"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-chiaki-share.ps1" %*
 set ERR=%ERRORLEVEL%
 if %ERR% neq 0 (
   echo.
   echo build-chiaki-share failed with exit code %ERR%
+  echo See log: %LOG_FILE%
+  if exist "%LOG_FILE%" (
+    echo ----- last 40 lines -----
+    powershell.exe -NoProfile -Command "Get-Content -LiteralPath '%LOG_FILE%' -Tail 40 -ErrorAction SilentlyContinue"
+  )
   if not defined CHIAKI_NO_PAUSE pause
   exit /b %ERR%
 )
+
 echo.
-echo SUCCESS: portable app is under dist\chiaki-ng-Win
-echo Zip: chiaki-stack\client-files\chiaki-ng-share.zip
+echo ============================================================
+echo  SUCCESS - old build/zip removed after new package completed
+echo ============================================================
+set "NEW_BUILD=%CD%\dist\chiaki-ng-Win"
+set "ZIP_PATH=%CD%\chiaki-stack\client-files\chiaki-ng-share.zip"
+if exist "%CD%\dist\last-chiaki-share-locations.txt" (
+  for /f "usebackq tokens=1,* delims==" %%A in ("%CD%\dist\last-chiaki-share-locations.txt") do (
+    if /I "%%A"=="NEW_BUILD" set "NEW_BUILD=%%B"
+    if /I "%%A"=="ZIP" set "ZIP_PATH=%%B"
+  )
+)
+echo.
+echo  NEW BUILD LOCATION:
+echo    %NEW_BUILD%
+echo.
+echo  ZIP LOCATION:
+echo    %ZIP_PATH%
+echo.
+echo  LOG:
+echo    %LOG_FILE%
+echo.
+echo ============================================================
 if not defined CHIAKI_NO_PAUSE pause
 exit /b 0

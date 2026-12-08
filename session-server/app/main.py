@@ -11,7 +11,7 @@ from app.config import ensure_data_dir, get_settings
 from app import database as dbmod
 from app.database import init_db
 from app.routers import admin, client
-from app.services import sweep_expired
+from app.services import get_or_create_console, refresh_all_console_reachability, sweep_expired
 from app.tailscale import TailscaleClient
 
 logging.basicConfig(level=logging.INFO)
@@ -38,6 +38,28 @@ async def _sweeper_loop() -> None:
         await asyncio.sleep(settings.sweeper_interval_sec)
 
 
+async def _console_ping_loop() -> None:
+    """Keep console online/offline status fresh for the dashboard + request gate."""
+    settings = get_settings()
+    interval = max(10, int(getattr(settings, "sweeper_interval_sec", 15) or 15))
+    while True:
+        try:
+            if dbmod.SessionLocal is None:
+                await asyncio.sleep(interval)
+                continue
+            db = dbmod.SessionLocal()
+            try:
+                get_or_create_console(db, settings)
+                rows = refresh_all_console_reachability(db, settings)
+                online = sum(1 for c in rows if c.last_online)
+                logger.info("Console ping: %s/%s online", online, len(rows))
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("Console ping loop failed")
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
@@ -45,15 +67,21 @@ async def lifespan(_app: FastAPI):
     dbmod.configure_engine(settings.database_url)
     init_db()
     task = asyncio.create_task(_sweeper_loop())
-    logger.info("session-server started mock_tailscale=%s", settings.tailscale_mock or not settings.tailscale_api_key)
+    ping_task = asyncio.create_task(_console_ping_loop())
+    logger.info(
+        "session-server started mock_tailscale=%s has_auth_key=%s",
+        settings.tailscale_mock,
+        bool((getattr(settings, "tailscale_auth_key", "") or "").strip()),
+    )
     try:
         yield
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for t in (task, ping_task):
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
 
 
 def create_app() -> FastAPI:

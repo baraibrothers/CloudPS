@@ -34,6 +34,73 @@
     <form method="post" action="/logout"><button type="submit">Logout</button></form>
   </header>
   <main>
+    <section class="card wide">
+      <h2>Consoles</h2>
+      <p class="muted">Live reachability by host IP. A request can only reserve a console that is <strong>online</strong> and not already leased. Accept then sets minutes (service will not start if the console goes offline).</p>
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Kind</th><th>Host</th><th>Status</th><th>Lease</th><th>Ping</th></tr>
+        </thead>
+        <tbody>
+        {% for c in consoles %}
+          <tr>
+            <td><strong>{{ c.nickname }}</strong></td>
+            <td>{{ c.kind }}</td>
+            <td>{{ c.host or '—' }}</td>
+            <td>
+              {% if not c.enabled %}<span class="pill">disabled</span>
+              {% elif c.available %}<span class="pill ok">AVAILABLE</span>
+              {% elif c.online %}<span class="pill busy">IN USE</span>
+              {% else %}<span class="pill busy">OFFLINE</span>{% endif %}
+            </td>
+            <td class="muted">
+              {% if c.lease_status %}{{ c.lease_status }}{% if c.holder_username %} · {{ c.holder_username }}{% endif %}
+              {% else %}—{% endif %}
+            </td>
+            <td class="muted">
+              {% if c.last_ping_rtt_ms is not none %}{{ c.last_ping_rtt_ms }} ms{% endif %}
+              {{ c.last_ping_method }}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="6" class="muted">No consoles configured.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Pending requests</h2>
+      {% if pending_leases %}
+        {% for p in pending_leases %}
+          <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
+            <span class="pill busy">WAITING</span>
+            <p><strong>{{ p.system_username }}</strong></p>
+            <p class="muted">
+              Console:
+              {% if p.console_nickname %}<strong>{{ p.console_nickname }}</strong> ({{ p.console_kind }} · {{ p.console_host }})
+              {% if p.console_online is sameas true %}<span class="pill ok">online</span>
+              {% elif p.console_online is sameas false %}<span class="pill busy">offline</span>{% endif %}
+              {% else %}unassigned{% endif %}
+            </p>
+            <p class="muted">Requested {{ p.starts_at }} · lease {{ p.lease_id }}</p>
+            <form method="post" action="/leases/{{ p.lease_id }}/approve">
+              <label>Lease minutes</label>
+              <input name="minutes" type="number" min="1" max="1440" value="{{ console.default_lease_minutes }}"/>
+              <button type="submit">Accept &amp; allocate time</button>
+            </form>
+            <form method="post" action="/leases/{{ p.lease_id }}/deny" onsubmit="return confirm('Deny this request?')">
+              <button class="danger" type="submit">Deny</button>
+            </form>
+          </div>
+        {% endfor %}
+        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client.</p>
+      {% else %}
+        <span class="pill ok">NONE</span>
+        <p class="muted">No clients waiting for approval.</p>
+      {% endif %}
+    </section>
+
     <section class="card">
       <h2>Active lease</h2>
       {% if lease %}
@@ -59,21 +126,40 @@
     </section>
 
     <section class="card">
-      <h2>PS5 console config</h2>
-      <p class="muted">Secrets stay on the server. Leave key fields blank to keep existing values.</p>
+      <h2>Primary console config</h2>
+      <p class="muted">
+        Labels match Chiaki’s register screen. Auto-capture fills <strong>Host</strong>, <strong>PSN Account-ID</strong>, and <strong>Remote Play PIN</strong> on Accept (PS5).
+        Kind <code>ps4_pro</code> is supported for a future second console (API <code>POST /v1/admin/consoles</code>).
+      </p>
       <form method="post" action="/console">
         <label>Nickname</label>
         <input name="nickname" value="{{ console.nickname }}"/>
-        <label>Host / IP (Tailscale-routable)</label>
+        <label>Kind</label>
+        <select name="kind">
+          <option value="ps5" {% if (console.kind or 'ps5') == 'ps5' %}selected{% endif %}>PS5</option>
+          <option value="ps4_pro" {% if console.kind == 'ps4_pro' %}selected{% endif %}>PS4 Pro</option>
+        </select>
+        <label>Enabled</label>
+        <select name="enabled">
+          <option value="1" {% if console.enabled is not defined or console.enabled %}selected{% endif %}>Yes</option>
+          <option value="0" {% if console.enabled is defined and not console.enabled %}selected{% endif %}>No</option>
+        </select>
+        <label>Host (same as Chiaki “Host”)</label>
         <input name="host" value="{{ console.host }}" required/>
+        <label>PSN Account-ID (base64 — from auto-capture)</label>
+        <input name="account_id" value="{{ console.account_id or '' }}"
+               placeholder="{% if console.account_id %}{{ console.account_id }}{% else %}filled by capture on Accept{% endif %}"/>
+        <label>Remote Play PIN (same as Chiaki — from auto-capture)</label>
+        <input name="pin" value="{{ console.pin }}"
+               placeholder="{% if console.pin %}{% else %}filled by capture on Accept{% endif %}"/>
         <label>Target (PS5=1000100)</label>
         <input name="target" type="number" value="{{ console.target }}"/>
-        <label>rp_regist_key</label>
-        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required{% endif %}"/>
-        <label>rp_key / morning</label>
-        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required{% endif %}"/>
-        <label>Login PIN (optional)</label>
-        <input name="pin" value="{{ console.pin }}"/>
+        <hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"/>
+        <p class="muted">After Chiaki registers once, paste the saved pair here (required to stream):</p>
+        <label>Registered host key (rp_regist_key)</label>
+        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required — from Chiaki.conf after register{% endif %}"/>
+        <label>Morning / rp_key (paired with regist key)</label>
+        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required — from Chiaki.conf after register{% endif %}"/>
         <label>Default lease minutes</label>
         <input name="default_lease_minutes" type="number" min="1" value="{{ console.default_lease_minutes }}"/>
         <button type="submit">Save console</button>
@@ -83,38 +169,45 @@
     <section class="card">
       <h2>Tailscale (for Chiaki clients)</h2>
       <p class="muted">
-        Paste a Tailscale <strong>API access token</strong> here. The server mints a one-time auth key per lease;
-        Chiaki never stores it. Status:
+        Paste a Tailscale <strong>auth key</strong> (<code>tskey-auth-…</code>). On Accept, the server gives that key to Chiaki so it can join — no API token required.
+        Prefer a <strong>reusable + ephemeral + preauthorized</strong> key (optionally tagged). Status:
         {% if ts.status == 'configured' %}<span class="pill ok">configured</span>
         {% elif ts.status == 'mock' %}<span class="pill">mock</span>
         {% else %}<span class="pill busy">missing</span>{% endif %}
-        · source {{ ts.source }}
+        · mode {{ ts.mode }} · source {{ ts.source }}
       </p>
       <form method="post" action="/tailscale">
-        <label>API access token (tskey-api-…)</label>
-        <input name="tailscale_api_key" type="password" autocomplete="off"
-               placeholder="{% if ts.has_api_key %}•••• saved — leave blank to keep{% else %}required for real Tailscale{% endif %}"/>
-        <label>Tailnet</label>
-        <input name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}" placeholder="-"/>
-        <label>Device tag</label>
-        <input name="tailscale_tag" value="{{ ts.tailscale_tag }}" placeholder="tag:chiaki-session"/>
+        <label>Auth key for Chiaki (tskey-auth-…) — required</label>
+        <input name="tailscale_auth_key" type="password" autocomplete="off"
+               placeholder="{% if ts.has_auth_key %}•••• saved — leave blank to keep{% else %}paste tskey-auth-… here{% endif %}"/>
         <label>Mode</label>
         <select name="tailscale_mock_mode">
           <option value="inherit" {% if ts_mock_mode == 'inherit' %}selected{% endif %}>Inherit from .env</option>
-          <option value="real" {% if ts_mock_mode == 'real' %}selected{% endif %}>Real Tailscale (use API key)</option>
-          <option value="mock" {% if ts_mock_mode == 'mock' %}selected{% endif %}>Mock (dev / no API calls)</option>
+          <option value="real" {% if ts_mock_mode == 'real' %}selected{% endif %}>Real Tailscale (use auth key)</option>
+          <option value="mock" {% if ts_mock_mode == 'mock' %}selected{% endif %}>Mock (dev / no join)</option>
         </select>
+        <input type="hidden" name="tailscale_api_key" value=""/>
+        <input type="hidden" name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}"/>
+        <input type="hidden" name="tailscale_tag" value="{{ ts.tailscale_tag }}"/>
+        {% if ts.status == 'missing' %}
+        <p class="muted" style="color:#ffb4b4">Save a <code>tskey-auth-…</code> key and set Mode=Real. Chiaki will not join until then.</p>
+        {% endif %}
         <label>Public base URL (Chiaki --session-server)</label>
         <input name="public_base_url" value="{{ ts.public_base_url }}"
-               placeholder="http://192.168.1.7:18080 or https://sessions.example.com"/>
+               placeholder="https://cloudps5.knightflix.in"/>
         <button type="submit">Save Tailscale</button>
       </form>
     </section>
 
     <section class="card wide">
       <h2>Devices</h2>
+      <p class="muted">Username = Tailscale hostname for that PC. With machine_id, the same PC keeps one username.</p>
+      <form method="post" action="/purge-session-data"
+            onsubmit="return confirm('Delete ALL devices, leases, and audit log? Console + Tailscale settings are kept.')">
+        <button class="danger" type="submit">Delete all devices / leases / audit</button>
+      </form>
       <table>
-        <thead><tr><th>Username</th><th>Label</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Username (Tailscale host)</th><th>PC label</th><th>Status</th><th></th></tr></thead>
         <tbody>
         {% for d in devices %}
           <tr>

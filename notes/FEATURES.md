@@ -2,6 +2,67 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-09 — Console availability (ping) + multi-console ready
+
+- **What**: Dashboard shows each console’s live online/available status (TCP probe via host-networked `ps5-capture` `/reachability`). Session **request** reserves an enabled console that is online and not leased; if none → `503` (no time allocation). **Accept** re-checks online before starting the timed lease. Console `kind`: `ps5` | `ps4_pro` (add via `POST /v1/admin/consoles`). Lease stores `console_id`.
+- **Why**: Don’t offer sessions when the PS5 is off; prepare for a second console (PS4 Pro).
+- **Paths**: `session-server` models/services/admin/dashboard/`console_probe.py`, `auto_capture` `/reachability`, background ping loop in `main.py`.
+- **Needs**: redeploy session-server + ps5-capture.
+
+## 2026-12-09 — Stable per-PC device identity (machine_id / MAC hash)
+
+- **What**: Chiaki registers with hashed NIC MAC(s) as `machine_id` + PC hostname as `label`. Server reuses the same `system_username` (Tailscale hostname) for that PC; only the device token rotates. No secrets written to Chiaki.conf.
+- **Why**: Each launch previously created a new random `chiaki-xxxxxx`, filling the Devices list.
+- **Paths**: `session-server` `register_device` + `machine_id` column; `gui/src/sessionserverclient.cpp` `machineFingerprint()`.
+
+## 2026-12-09 — Tailscale auth-key mode (no API minting)
+
+- **What**: Admin pastes a reusable `tskey-auth-…` key; on Accept the server hands that key to Chiaki. API token (`tskey-api-…`) is optional (cleanup only). Dashboard + `.env` use `TAILSCALE_AUTH_KEY` / `tailscale_auth_key`. Mis-pasted auth keys into the API field are auto-routed.
+- **Why**: Operators preferred a stored auth key over minting via Tailscale API.
+- **Paths**: `session-server/app/tailscale.py`, `services.resolve_tailscale_config`, admin dashboard/API, `.env.example`, `docs/setup/managed-session.md`.
+- **Needs**: redeploy session-server; paste a fresh reusable auth key (revoke any key that was shared in chat).
+
+## 2026-12-08 — Ephemeral PS5 regist from capture (no manual regist/morning)
+
+- **What**: Accept no longer requires pre-saved `rp_regist_key`/morning. Capture Host + PSN Account-ID + Remote Play PIN is enough. Chiaki joins Tailscale, runs **in-memory** PS5 regist, streams, then `POST /v1/sessions/{id}/regist-keys` so the server stores keys for later leases. Dashboard labels match Chiaki register UI.
+- **Why**: Operators were blocked because ActRemoteLink cannot invent regist/morning; those only appear after Chiaki register.
+- **Paths**: `session-server` approve + `regist-keys`, `gui/src/sessionserverclient.cpp`, dashboard console card.
+- **Needs**: rebuild Chiaki EXE + redeploy session-server.
+
+## 2026-12-08 — Admin-approve before PIN capture + Tailscale grant
+
+- **What**: Opening Chiaki now creates a **pending** lease (`202`) that appears on the web dashboard. Admin **Accept** (minutes) then triggers ActRemoteLink PIN capture + Tailscale auth-key mint + activate. Client polls until grant (`200`), joins Tailscale, streams. Deny cancels without capture.
+- **Why**: Pair code / PIN must not be generated until the session is accepted and timed.
+- **Tailscale**: Client rejects mock keys; `tailscale up` uses `--force-reauth` + Windows elevated retry. Server refuses placeholder tailnet `example.com`. Capture bundle reuses a fresh OK PIN / stepwise fallback to avoid proxy 500s.
+- **Paths**: `session-server` services/client/admin/dashboard, `gui/src/sessionserverclient.cpp`, `gui/src/tailscalecontroller.cpp`, `auto_capture/server.py`, `session-server/app/capture.py`.
+- **Deploy needed** on Chromebox `chiaki-ps5` + rebuild managed Chiaki for client poll/pending UI.
+
+## 2026-12-08 — Auto ActRemoteLink capture on session grant
+
+- **What**: ~~`POST /v1/sessions/request` auto-captured PIN before grant~~ **superseded** by admin-approve flow above. Capture still fills host/account_id/PIN; regist/morning remain admin-stored.
+- **Needs**: PS5 bin loader `:9021` + agent `:31337` reachable from Chromebox. Local Windows checklist in `auto_capture/README.md`.
+- **Paths**: `session-server/app/routers/client.py`, `services.refresh_console_from_capture`, `auto_capture/server.py`.
+
+## 2026-12-08 — Chiaki session URL from shared Button.json
+
+- **What**: `Chiaki-PS5.bat` resolves `chiaki.sessionServerUrl` at launch from GitHub raw [`Button.json`](https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/Button.json) via `resolve-chiaki-config.ps1` (cache + fallback `https://cloudps5.knightflix.in`). No rebuild needed to change the endpoint.
+- **Why**: Same config file already drives other Knightflix apps; keep Chiaki endpoints dynamic.
+- **Paths**: `scripts/resolve-chiaki-config.ps1`, `scripts/build-chiaki-share.ps1`, packaged `Chiaki-PS5*.bat`.
+- **JSON shape**: top-level `chiaki.sessionServerUrl` / `downloadUrl` / `captureUrl` (buttons array unchanged for other apps).
+
+## 2026-12-08 — Chiaki clients use public domain
+
+- **What**: Default `--session-server` / `PUBLIC_BASE_URL` / share zip bats / download page now `https://cloudps5.knightflix.in` (not LAN `192.168.1.7:18080`). Live Chromebox `.env` + `server_settings.public_base_url` updated; client zip re-packaged and uploaded.
+- **Why**: Customers reach session leases through the public HTTPS front door.
+- **Paths**: `scripts/build-chiaki-share.ps1`, `chiaki-stack/.env.example` + `docker-compose.yml`, `session-server` defaults, `chiaki-stack/client-files/`.
+
+## 2026-12-08 — Public Caddy proxy `cloudps5.knightflix.in`
+
+- **What**: On Oracle Caddy, added `cloudps5.knightflix.in` → Chromebox Tailscale `100.103.71.87`: `/` → session-server `:18080`, `/download/*` → client-dist `:18081`, `/capture/*` → ps5-capture `:18082`. Oracle SSH rolled back then lockdown again via Chromebox `/srv/admin/oracle-ssh/`.
+- **Why**: Public HTTPS front door for chiaki-ps5; user adds DNS.
+- **DNS**: A/AAAA `cloudps5.knightflix.in` → Oracle public `140.245.222.91` (Caddy auto-TLS after DNS).
+- **Ops**: Unblock `rollback-oracle-ssh.sh`, edit `/etc/caddy/Caddyfile`, lock `lockdown-oracle-ssh.sh`.
+
 ## 2026-12-08 — Disconnect Tailscale when lease ends or Chiaki quits
 
 - **What**: `cleanupLease` always runs Tailscale `logout` + `down`. App `aboutToQuit` forces lease end + disconnect. New `start()` clears any previous Tailscale identity before requesting a lease; join only happens after grant.

@@ -22,7 +22,7 @@ services:
       TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
       TAILSCALE_TAG: ${TAILSCALE_TAG:-tag:chiaki-session}
       TAILSCALE_MOCK: ${TAILSCALE_MOCK:-false}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.7:18080}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://cloudps5.knightflix.in}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       CAPTURE_URL: ${CAPTURE_URL:-http://192.168.1.7:18082}
       PS5_LAN_HOST: ${PS5_LAN_HOST:-192.168.1.21}

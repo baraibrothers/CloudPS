@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.deps import get_tailscale, require_admin
-from app.models import AuditLog, Device, Lease, LeaseStatus
+from app.models import AuditLog, ConsoleConfig, ConsoleKind, Device, Lease, LeaseStatus
 from app.schemas import (
+    ApproveRequest,
     AuditOut,
     ConsoleConfigIn,
     ConsoleConfigOut,
+    ConsoleStatusOut,
     DeviceInfo,
     ExtendRequest,
     LeaseOut,
@@ -23,13 +25,23 @@ from app.schemas import (
 )
 from app.capture import CaptureError, capture_bundle, capture_health
 from app.services import (
+    BusyError,
+    ConfigError,
     NotFoundError,
     active_lease,
+    apply_capture_bundle_to_console,
+    approve_lease,
     audit,
+    console_busy_lease,
+    default_target_for_kind,
+    deny_lease,
     end_lease,
     extend_lease,
     get_or_create_console,
     get_or_create_server_settings,
+    list_consoles,
+    pending_leases,
+    refresh_all_console_reachability,
     resolve_tailscale_config,
     seconds_remaining,
 )
@@ -39,36 +51,58 @@ from app.tailscale import TailscaleClient
 def _tailscale_settings_out(db: Session, settings: Settings) -> TailscaleSettingsOut:
     row = get_or_create_server_settings(db)
     effective = resolve_tailscale_config(db, settings)
-    db_has_key = bool((row.tailscale_api_key or "").strip())
-    env_has_key = bool((settings.tailscale_api_key or "").strip())
-    if db_has_key and (row.tailscale_tailnet or row.tailscale_tag or row.public_base_url or row.tailscale_mock is not None):
+    db_has_auth = bool((getattr(row, "tailscale_auth_key", "") or "").strip())
+    db_has_api = bool((row.tailscale_api_key or "").strip())
+    if db_has_auth or db_has_api or row.tailscale_tailnet or row.tailscale_tag or row.public_base_url or row.tailscale_mock is not None:
         source = "database"
-    elif db_has_key or row.tailscale_tailnet or row.tailscale_tag or row.public_base_url or row.tailscale_mock is not None:
-        source = "mixed"
     else:
         source = "env"
+
+    auth = (effective.auth_key or "").strip()
+    has_auth = auth.startswith("tskey-auth-") and not auth.startswith("tskey-auth-mock-")
+    has_api = bool((effective.api_key or "").strip())
     if effective.mock:
-        status = "mock"
-    elif effective.api_key:
-        status = "configured"
+        status, mode = "mock", "mock"
+    elif has_auth:
+        status, mode = "configured", "auth_key"
     else:
-        status = "missing"
+        # API token alone cannot join Chiaki — auth key required
+        status, mode = "missing", "missing"
+
     return TailscaleSettingsOut(
-        has_api_key=bool(effective.api_key),
+        has_auth_key=has_auth,
+        has_api_key=has_api,
         tailscale_tailnet=effective.tailnet,
         tailscale_tag=effective.tag,
         tailscale_mock=effective.mock,
         public_base_url=effective.public_base_url,
         source=source,
         status=status,
+        mode=mode,
         updated_at=row.updated_at,
     )
 
 
+def _store_tailscale_secret(row, value: str) -> None:
+    """Route pasted secrets into auth-key vs API-token columns."""
+    v = value.strip()
+    if not v:
+        return
+    if v.startswith("tskey-auth-"):
+        row.tailscale_auth_key = v
+    elif v.startswith("tskey-api-"):
+        row.tailscale_api_key = v
+    else:
+        # Unknown prefix — store as auth key (Chiaki join credential)
+        row.tailscale_auth_key = v
+
+
 def _apply_tailscale_settings(db: Session, settings: Settings, body: TailscaleSettingsIn) -> TailscaleSettingsOut:
     row = get_or_create_server_settings(db)
+    if body.tailscale_auth_key.strip():
+        _store_tailscale_secret(row, body.tailscale_auth_key)
     if body.tailscale_api_key.strip():
-        row.tailscale_api_key = body.tailscale_api_key.strip()
+        _store_tailscale_secret(row, body.tailscale_api_key)
     if body.tailscale_tailnet.strip():
         row.tailscale_tailnet = body.tailscale_tailnet.strip()
     if body.tailscale_tag.strip():
@@ -89,6 +123,7 @@ templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent
 
 def _lease_out(db: Session, lease: Lease) -> LeaseOut:
     device = db.get(Device, lease.device_id)
+    cons = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
     return LeaseOut(
         lease_id=lease.id,
         device_id=lease.device_id,
@@ -98,6 +133,58 @@ def _lease_out(db: Session, lease: Lease) -> LeaseOut:
         ends_at=lease.ends_at,
         assigned_hostname=lease.assigned_hostname,
         seconds_remaining=seconds_remaining(lease.ends_at) if lease.status == LeaseStatus.active else 0,
+        console_id=lease.console_id,
+        console_nickname=cons.nickname if cons else "",
+        console_kind=(cons.kind if cons else "") or "",
+        console_host=(cons.host if cons else "") or "",
+        console_online=bool(cons.last_online) if cons else None,
+    )
+
+
+def _console_status(db: Session, console: ConsoleConfig) -> ConsoleStatusOut:
+    busy = console_busy_lease(db, console.id)
+    holder = db.get(Device, busy.device_id) if busy else None
+    online = bool(console.enabled and console.last_online)
+    available = online and busy is None
+    return ConsoleStatusOut(
+        id=console.id,
+        nickname=console.nickname,
+        host=console.host,
+        kind=console.kind or ConsoleKind.ps5.value,
+        target=console.target,
+        enabled=bool(console.enabled),
+        online=online,
+        available=available,
+        lease_status=busy.status.value if busy else None,
+        holder_username=holder.system_username if holder else None,
+        last_ping_at=console.last_ping_at,
+        last_ping_method=console.last_ping_method or "",
+        last_ping_rtt_ms=console.last_ping_rtt_ms,
+        has_regist_key=bool(console.rp_regist_key),
+        has_rp_key=bool(console.rp_key),
+        pin=console.pin or "",
+        account_id=getattr(console, "account_id", "") or "",
+        default_lease_minutes=console.default_lease_minutes,
+    )
+
+
+def _console_out(db: Session, console: ConsoleConfig) -> ConsoleConfigOut:
+    st = _console_status(db, console)
+    return ConsoleConfigOut(
+        id=console.id,
+        nickname=console.nickname,
+        host=console.host,
+        kind=console.kind or ConsoleKind.ps5.value,
+        target=console.target,
+        pin=console.pin,
+        account_id=getattr(console, "account_id", "") or "",
+        default_lease_minutes=console.default_lease_minutes,
+        enabled=bool(console.enabled),
+        has_regist_key=bool(console.rp_regist_key),
+        has_rp_key=bool(console.rp_key),
+        online=st.online,
+        available=st.available,
+        updated_at=console.updated_at,
     )
 
 
@@ -119,17 +206,25 @@ def admin_logout(request: Request):
 @router.get("/v1/admin/console", response_model=ConsoleConfigOut, dependencies=[Depends(require_admin)])
 def get_console(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     console = get_or_create_console(db, settings)
-    return ConsoleConfigOut(
-        nickname=console.nickname,
-        host=console.host,
-        target=console.target,
-        pin=console.pin,
-        account_id=getattr(console, "account_id", "") or "",
-        default_lease_minutes=console.default_lease_minutes,
-        has_regist_key=bool(console.rp_regist_key),
-        has_rp_key=bool(console.rp_key),
-        updated_at=console.updated_at,
-    )
+    return _console_out(db, console)
+
+
+@router.get("/v1/admin/consoles", response_model=list[ConsoleStatusOut], dependencies=[Depends(require_admin)])
+def get_consoles(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    refresh: bool = False,
+):
+    get_or_create_console(db, settings)
+    if refresh:
+        refresh_all_console_reachability(db, settings)
+    return [_console_status(db, c) for c in list_consoles(db)]
+
+
+@router.post("/v1/admin/consoles/ping", response_model=list[ConsoleStatusOut], dependencies=[Depends(require_admin)])
+def ping_consoles(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    rows = refresh_all_console_reachability(db, settings)
+    return [_console_status(db, c) for c in rows]
 
 
 @router.put("/v1/admin/console", response_model=ConsoleConfigOut, dependencies=[Depends(require_admin)])
@@ -139,26 +234,56 @@ def put_console(
     settings: Settings = Depends(get_settings),
 ):
     console = get_or_create_console(db, settings)
+    kind = (body.kind or ConsoleKind.ps5.value).strip().lower()
+    if kind not in {ConsoleKind.ps5.value, ConsoleKind.ps4_pro.value}:
+        kind = ConsoleKind.ps5.value
     console.nickname = body.nickname
     console.host = body.host
-    console.target = body.target
-    console.rp_regist_key = body.rp_regist_key
-    console.rp_key = body.rp_key
+    console.kind = kind
+    console.target = body.target or default_target_for_kind(kind)
+    if body.rp_regist_key.strip():
+        console.rp_regist_key = body.rp_regist_key
+    if body.rp_key.strip():
+        console.rp_key = body.rp_key
     console.pin = body.pin
+    if body.account_id.strip():
+        console.account_id = body.account_id.strip()
     console.default_lease_minutes = body.default_lease_minutes
+    console.enabled = bool(body.enabled)
     db.commit()
     db.refresh(console)
-    return ConsoleConfigOut(
-        nickname=console.nickname,
-        host=console.host,
-        target=console.target,
-        pin=console.pin,
-        account_id=getattr(console, "account_id", "") or "",
-        default_lease_minutes=console.default_lease_minutes,
-        has_regist_key=bool(console.rp_regist_key),
-        has_rp_key=bool(console.rp_key),
-        updated_at=console.updated_at,
+    return _console_out(db, console)
+
+
+@router.post("/v1/admin/consoles", response_model=ConsoleConfigOut, dependencies=[Depends(require_admin)])
+def add_console(
+    body: ConsoleConfigIn,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Add another console (e.g. future PS4 Pro)."""
+    del settings
+    kind = (body.kind or ConsoleKind.ps5.value).strip().lower()
+    if kind not in {ConsoleKind.ps5.value, ConsoleKind.ps4_pro.value}:
+        kind = ConsoleKind.ps5.value
+    console = ConsoleConfig(
+        nickname=body.nickname or ("PS4 Pro" if kind == ConsoleKind.ps4_pro.value else "PS5"),
+        host=body.host,
+        kind=kind,
+        target=body.target or default_target_for_kind(kind),
+        rp_regist_key=body.rp_regist_key or "",
+        rp_key=body.rp_key or "",
+        pin=body.pin or "",
+        account_id=body.account_id or "",
+        default_lease_minutes=body.default_lease_minutes,
+        enabled=bool(body.enabled),
     )
+    db.add(console)
+    db.commit()
+    db.refresh(console)
+    audit(db, "console_added", f"id={console.id} kind={console.kind} host={console.host}", actor="admin")
+    db.commit()
+    return _console_out(db, console)
 
 
 @router.get("/v1/admin/tailscale", response_model=TailscaleSettingsOut, dependencies=[Depends(require_admin)])
@@ -196,44 +321,10 @@ async def admin_sync_from_capture(
     """
     try:
         bundle = await capture_bundle(settings, include_pin=include_pin)
+        console = apply_capture_bundle_to_console(db, settings, bundle, actor="admin")
     except CaptureError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    console = get_or_create_console(db, settings)
-    if not console.host:
-        console.host = settings.ps5_lan_host or bundle.get("host") or console.host
-    else:
-        # Prefer configured LAN IP; still refresh from capture host if unset above
-        pass
-    if settings.ps5_lan_host:
-        console.host = settings.ps5_lan_host
-
-    current = bundle.get("current") or {}
-    prepare = bundle.get("prepare_pin") or {}
-    pin_info = bundle.get("pin") or {}
-
-    account_id = (
-        pin_info.get("account_id_base64")
-        or prepare.get("account_id_base64")
-        or current.get("account_id_base64")
-        or ""
-    )
-    if account_id:
-        console.account_id = account_id
-
-    pin_raw = pin_info.get("pin_raw") or ""
-    if pin_raw:
-        console.pin = pin_raw
-
-    db.commit()
-    db.refresh(console)
-    audit(
-        db,
-        "console_sync_capture",
-        f"account_id_set={bool(account_id)} pin_set={bool(pin_raw)} host={console.host}",
-        actor="admin",
-    )
-    db.commit()
     return {
         "ok": True,
         "host": console.host,
@@ -253,6 +344,7 @@ def list_devices(db: Session = Depends(get_db)):
             device_id=d.id,
             system_username=d.system_username,
             label=d.label,
+            has_machine_id=bool((getattr(d, "machine_id", "") or "").strip()),
             revoked=d.revoked,
             created_at=d.created_at,
         )
@@ -277,6 +369,24 @@ async def revoke_device(
     return {"ok": True}
 
 
+@router.post("/v1/admin/purge-session-data", dependencies=[Depends(require_admin)])
+def purge_session_data(db: Session = Depends(get_db)):
+    """Delete all devices, leases, and audit rows. Keeps console + Tailscale settings."""
+    n_leases = db.query(Lease).delete()
+    n_devices = db.query(Device).delete()
+    n_audit = db.query(AuditLog).delete()
+    db.commit()
+    audit(db, "purge_session_data", f"leases={n_leases} devices={n_devices} audit={n_audit}", actor="admin")
+    db.commit()
+    return {"ok": True, "deleted_leases": n_leases, "deleted_devices": n_devices, "deleted_audit": n_audit}
+
+
+@router.post("/purge-session-data", dependencies=[Depends(require_admin)])
+def purge_session_data_form(db: Session = Depends(get_db)):
+    purge_session_data(db)
+    return RedirectResponse(url="/", status_code=303)
+
+
 @router.get("/v1/admin/leases", response_model=list[LeaseOut], dependencies=[Depends(require_admin)])
 def list_leases(db: Session = Depends(get_db)):
     leases = db.scalars(select(Lease).order_by(Lease.created_at.desc()).limit(50)).all()
@@ -293,6 +403,47 @@ async def admin_extend(lease_id: str, body: ExtendRequest, db: Session = Depends
     except NotFoundError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _lease_out(db, lease)
+
+
+@router.post("/v1/admin/leases/{lease_id}/approve", response_model=LeaseOut, dependencies=[Depends(require_admin)])
+async def admin_approve_lease(
+    lease_id: str,
+    body: ApproveRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    ts: TailscaleClient = Depends(get_tailscale),
+):
+    lease = db.get(Lease, lease_id)
+    if not lease:
+        raise HTTPException(status_code=404, detail="lease not found")
+    try:
+        lease = await approve_lease(
+            db, settings, ts, lease, minutes=body.minutes, actor="admin"
+        )
+    except BusyError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"PS5 busy ({exc.holder_username})",
+        ) from exc
+    except ConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except NotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CaptureError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return _lease_out(db, lease)
+
+
+@router.post("/v1/admin/leases/{lease_id}/deny", dependencies=[Depends(require_admin)])
+async def admin_deny_lease(lease_id: str, db: Session = Depends(get_db)):
+    lease = db.get(Lease, lease_id)
+    if not lease:
+        raise HTTPException(status_code=404, detail="lease not found")
+    try:
+        await deny_lease(db, lease, actor="admin")
+    except NotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, "status": lease.status.value}
 
 
 @router.post("/v1/admin/leases/{lease_id}/revoke", dependencies=[Depends(require_admin)])
@@ -325,6 +476,8 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
     if not request.session.get("admin"):
         return templates.TemplateResponse("login.html", {"request": request, "error": None})
     console = get_or_create_console(db, settings)
+    refresh_all_console_reachability(db, settings)
+    console_statuses = [_console_status(db, c) for c in list_consoles(db)]
     ts_settings = _tailscale_settings_out(db, settings)
     ss_row = get_or_create_server_settings(db)
     if ss_row.tailscale_mock is True:
@@ -335,6 +488,7 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
         mock_mode = "inherit"
     lease = active_lease(db)
     lease_view = _lease_out(db, lease) if lease else None
+    pending_views = [_lease_out(db, p) for p in pending_leases(db)]
     devices = db.scalars(select(Device).order_by(Device.created_at.desc()).limit(20)).all()
     audits = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(20)).all()
     return templates.TemplateResponse(
@@ -342,9 +496,11 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
         {
             "request": request,
             "console": console,
+            "consoles": console_statuses,
             "ts": ts_settings,
             "ts_mock_mode": mock_mode,
             "lease": lease_view,
+            "pending_leases": pending_views,
             "devices": devices,
             "audits": audits,
         },
@@ -376,16 +532,26 @@ async def admin_console_form(
     settings: Settings = Depends(get_settings),
     nickname: str = Form("PS5"),
     host: str = Form(...),
+    kind: str = Form("ps5"),
     target: int = Form(1000100),
+    account_id: str = Form(""),
     rp_regist_key: str = Form(""),
     rp_key: str = Form(""),
     pin: str = Form(""),
     default_lease_minutes: int = Form(60),
+    enabled: str = Form("1"),
 ):
     console = get_or_create_console(db, settings)
+    k = (kind or "ps5").strip().lower()
+    if k not in {ConsoleKind.ps5.value, ConsoleKind.ps4_pro.value}:
+        k = ConsoleKind.ps5.value
     console.nickname = nickname
     console.host = host
-    console.target = target
+    console.kind = k
+    console.target = target or default_target_for_kind(k)
+    console.enabled = enabled not in ("0", "false", "off", "")
+    if account_id.strip():
+        console.account_id = account_id.strip()
     if rp_regist_key:
         console.rp_regist_key = rp_regist_key
     if rp_key:
@@ -401,6 +567,7 @@ async def admin_tailscale_form(
     request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    tailscale_auth_key: str = Form(""),
     tailscale_api_key: str = Form(""),
     tailscale_tailnet: str = Form(""),
     tailscale_tag: str = Form(""),
@@ -408,9 +575,12 @@ async def admin_tailscale_form(
     tailscale_mock_mode: str = Form("inherit"),
 ):
     """tailscale_mock_mode: inherit | real | mock"""
+    del settings  # form uses DB row; settings reserved for future env merge
     row = get_or_create_server_settings(db)
+    if tailscale_auth_key.strip():
+        _store_tailscale_secret(row, tailscale_auth_key)
     if tailscale_api_key.strip():
-        row.tailscale_api_key = tailscale_api_key.strip()
+        _store_tailscale_secret(row, tailscale_api_key)
     if tailscale_tailnet.strip():
         row.tailscale_tailnet = tailscale_tailnet.strip()
     if tailscale_tag.strip():
@@ -436,6 +606,34 @@ async def admin_extend_form(lease_id: str, db: Session = Depends(get_db), extra_
     if lease:
         try:
             await extend_lease(db, lease, extra_minutes, actor="admin")
+        except NotFoundError:
+            pass
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/leases/{lease_id}/approve", dependencies=[Depends(require_admin)])
+async def admin_approve_form(
+    lease_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    ts: TailscaleClient = Depends(get_tailscale),
+    minutes: int = Form(60),
+):
+    lease = db.get(Lease, lease_id)
+    if lease:
+        try:
+            await approve_lease(db, settings, ts, lease, minutes=minutes, actor="admin")
+        except (BusyError, ConfigError, NotFoundError, CaptureError):
+            pass
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/leases/{lease_id}/deny", dependencies=[Depends(require_admin)])
+async def admin_deny_form(lease_id: str, db: Session = Depends(get_db)):
+    lease = db.get(Lease, lease_id)
+    if lease:
+        try:
+            await deny_lease(db, lease, actor="admin")
         except NotFoundError:
             pass
     return RedirectResponse(url="/", status_code=303)

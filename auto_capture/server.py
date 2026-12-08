@@ -153,6 +153,34 @@ def health() -> HealthOut:
     )
 
 
+@app.get("/reachability")
+def reachability(host: str = Query(default="")) -> dict[str, Any]:
+    """LAN reachability probe for session-server (host networking required)."""
+    import time
+
+    target = (host or settings.ps5_host or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="host required")
+    ports = (9295, 987, 9302, settings.loader_port, settings.agent_port)
+    for port in ports:
+        start = time.perf_counter()
+        if _tcp_ok(target, int(port), timeout=0.8):
+            return {
+                "ok": True,
+                "host": target,
+                "method": f"tcp:{port}",
+                "rtt_ms": round((time.perf_counter() - start) * 1000.0, 1),
+                "detail": "",
+            }
+    return {
+        "ok": False,
+        "host": target,
+        "method": "tcp",
+        "rtt_ms": None,
+        "detail": "no probe ports open",
+    }
+
+
 @app.post("/v1/agent/start")
 def agent_start() -> dict[str, Any]:
     try:
@@ -316,14 +344,26 @@ def ps5_pin_status() -> PinOut:
 
 
 @app.post("/v1/ps5/pin/wait", response_model=PinOut)
-async def ps5_pin_wait(timeout_sec: int = Query(default=340, ge=5, le=400)) -> PinOut:
-    """Start PIN job if idle and wait until complete (or timeout)."""
+async def ps5_pin_wait(
+    timeout_sec: int = Query(default=340, ge=5, le=400),
+    reuse_ok: bool = Query(default=True),
+) -> PinOut:
+    """Start PIN job if idle and wait until complete (or timeout).
+
+    When reuse_ok=true (default), a recent successful PIN is returned without
+    re-sending the pin ELF — avoids proxy timeouts on /capture/bundle.
+    """
+    if reuse_ok:
+        out = ps5_pin_status()
+        if out.status == "ok" and (out.pin_raw or out.pin):
+            return out
+
     with _pin_lock:
-        if _pin_job["status"] != "running":
-            need_start = True
-        else:
-            need_start = False
+        need_start = _pin_job["status"] != "running"
     if need_start:
+        # Force a fresh job even if previous status was ok/error.
+        with _pin_lock:
+            _pin_job["status"] = "idle"
         ps5_pin_start()
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout_sec
@@ -338,16 +378,24 @@ async def ps5_pin_wait(timeout_sec: int = Query(default=340, ge=5, le=400)) -> P
 @app.post("/v1/capture/bundle", response_model=CaptureBundle)
 async def capture_bundle(include_pin: bool = True) -> CaptureBundle:
     """Operator/session-server helper: start agent, read current user, optionally generate PIN."""
-    agent_start()
-    current = ps5_current()
-    prepare = ps5_prepare_pin()
-    pin = None
-    if include_pin:
-        pin = await ps5_pin_wait()
-    return CaptureBundle(
-        host=settings.ps5_host,
-        agent_online=True,
-        current=current,
-        prepare_pin=prepare,
-        pin=pin,
-    )
+    try:
+        agent_start()
+        current = ps5_current()
+        prepare = ps5_prepare_pin()
+        pin = None
+        if include_pin:
+            # Prefer reuse of a fresh OK PIN so reverse proxies do not time out.
+            pin = await ps5_pin_wait(reuse_ok=True)
+            if pin.status == "error":
+                raise HTTPException(status_code=502, detail=pin.error or "PIN capture failed")
+        return CaptureBundle(
+            host=settings.ps5_host,
+            agent_online=True,
+            current=current,
+            prepare_pin=prepare,
+            pin=pin,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

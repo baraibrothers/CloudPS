@@ -367,6 +367,13 @@ bool TailscaleController::up(const QString &auth_key, const QString &hostname, Q
 			*error_out = QStringLiteral("Missing Tailscale auth key");
 		return false;
 	}
+	if(auth_key.startsWith(QStringLiteral("tskey-auth-mock-")))
+	{
+		if(error_out)
+			*error_out = QStringLiteral(
+				"Received a mock Tailscale auth key. Paste a real tskey-auth-… key on the session-server dashboard.");
+		return false;
+	}
 	if(!ensureReady(error_out))
 		return false;
 
@@ -375,12 +382,31 @@ bool TailscaleController::up(const QString &auth_key, const QString &hostname, Q
 	args << QStringLiteral("up")
 		 << QStringLiteral("--auth-key=%1").arg(auth_key)
 		 << QStringLiteral("--reset")
+		 << QStringLiteral("--force-reauth")
 		 << QStringLiteral("--accept-routes")
 		 << QStringLiteral("--accept-dns=false");
 	if(!hostname.isEmpty())
 		args << QStringLiteral("--hostname=%1").arg(hostname);
 	QString unused;
-	return run(args, &unused, error_out, 180000);
+	QString run_err;
+	if(run(args, &unused, &run_err, 180000))
+		return true;
+
+#ifdef Q_OS_WIN
+	// Auth-key login sometimes needs elevation after logout / first install.
+	emit statusMessage(tr("Retrying Tailscale join elevated (approve UAC if asked)..."));
+	QString elev_err;
+	const QString bin = findBinary();
+	if(!bin.isEmpty() && runElevated(bin, args, &elev_err, 180000))
+		return true;
+	if(error_out)
+		*error_out = elev_err.isEmpty() ? run_err : elev_err;
+	return false;
+#else
+	if(error_out)
+		*error_out = run_err;
+	return false;
+#endif
 }
 
 bool TailscaleController::logout(QString *error_out)

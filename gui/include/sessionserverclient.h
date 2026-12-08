@@ -5,6 +5,10 @@
 
 #include "streamsession.h"
 #include "tailscalecontroller.h"
+#include "host.h"
+
+#include <chiaki/regist.h>
+#include <chiaki/log.h>
 
 #include <QObject>
 #include <QNetworkAccessManager>
@@ -62,6 +66,8 @@ private slots:
 	void onPollBusy();
 	void onHeartbeat();
 	void onLocalCountdown();
+	void onEphemeralRegistSuccess(const RegisteredHost &host);
+	void onEphemeralRegistFailed();
 
 private:
 	enum class Pending {
@@ -71,6 +77,7 @@ private:
 		Heartbeat,
 		End,
 		Status,
+		RegistKeys,
 	};
 
 	void setState(const QString &state, const QString &message = QString());
@@ -79,10 +86,18 @@ private:
 	void postJson(const QString &path, const QByteArray &body, Pending pending, bool with_device_auth);
 	void handleRegister(const QJsonObject &obj);
 	void handleGranted(const QJsonObject &obj);
+	void handlePending(const QJsonObject &obj);
 	void handleBusy(const QJsonObject &obj);
-	bool buildConnectInfo(const QJsonObject &obj, StreamSessionConnectInfo *out, QString *error);
+	bool parseGrantPs5(const QJsonObject &obj, QString *error);
+	StreamSessionConnectInfo makeConnectInfo() const;
+	void finishGrantConnect();
+	void startEphemeralRegist();
+	void stopEphemeralRegist();
+	void uploadRegistKeysToServer();
 	static QByteArray parseRegistKey(const QString &raw);
 	static QByteArray parseMorning(const QString &raw);
+	static void registLogCb(ChiakiLogLevel level, const char *msg, void *user);
+	static void registEventCb(ChiakiRegistEvent *event, void *user);
 
 	Settings *settings_ = nullptr;
 	QNetworkAccessManager *nam_ = nullptr;
@@ -110,11 +125,19 @@ private:
 	QByteArray regist_key_;
 	QByteArray morning_;
 	QString pin_;
+	QString account_id_;
 	ChiakiTarget target_ = CHIAKI_TARGET_PS5_1;
 	QString nickname_;
 	QSet<int> reminder_minutes_sent_;
 	/** True after a successful `tailscale up` with a lease auth key. */
 	bool tailscale_joined_ = false;
+	bool need_ephemeral_regist_ = false;
+
+	// Chiaki regist (in-memory only; keeps host QByteArray alive for C API)
+	bool regist_active_ = false;
+	QByteArray regist_host_bytes_;
+	ChiakiLog regist_log_{};
+	ChiakiRegist regist_{};
 };
 
 #endif // CHIAKI_SESSIONSERVERCLIENT_H

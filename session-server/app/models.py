@@ -26,12 +26,19 @@ class LeaseStatus(str, enum.Enum):
     expired = "expired"
 
 
+class ConsoleKind(str, enum.Enum):
+    ps5 = "ps5"
+    ps4_pro = "ps4_pro"
+
+
 class Device(Base):
     __tablename__ = "devices"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     system_username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # Stable per-PC fingerprint from client (hashed MAC / machine GUID) — one row per PC
+    machine_id: Mapped[str] = mapped_column(String(128), default="", unique=False, index=True)
     label: Mapped[str] = mapped_column(String(128), default="")
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -40,18 +47,30 @@ class Device(Base):
 
 
 class ConsoleConfig(Base):
+    """One row per physical console (PS5 today; PS4 Pro later)."""
+
     __tablename__ = "console_config"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     nickname: Mapped[str] = mapped_column(String(128), default="PS5")
     host: Mapped[str] = mapped_column(String(255), default="")
+    # ps5 | ps4_pro — drives Chiaki target defaults and capture behavior
+    kind: Mapped[str] = mapped_column(String(32), default=ConsoleKind.ps5.value)
     target: Mapped[int] = mapped_column(Integer, default=1000100)  # CHIAKI_TARGET_PS5_1
     rp_regist_key: Mapped[str] = mapped_column(Text, default="")
     rp_key: Mapped[str] = mapped_column(Text, default="")  # morning / rp_key base64 or hex
     pin: Mapped[str] = mapped_column(String(16), default="")
     account_id: Mapped[str] = mapped_column(String(64), default="")  # Chiaki PSN account id (base64)
     default_lease_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Cached reachability (refreshed by background probe)
+    last_online: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_ping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_ping_method: Mapped[str] = mapped_column(String(64), default="")
+    last_ping_rtt_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    leases: Mapped[list[Lease]] = relationship(back_populates="console")
 
 
 class ServerSettings(Base):
@@ -60,6 +79,9 @@ class ServerSettings(Base):
     __tablename__ = "server_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    # Preferred: reusable/preauth client auth key handed to Chiaki (tskey-auth-…)
+    tailscale_auth_key: Mapped[str] = mapped_column(Text, default="")
+    # Optional: API token only if you want server-side device cleanup / minting
     tailscale_api_key: Mapped[str] = mapped_column(Text, default="")
     tailscale_tailnet: Mapped[str] = mapped_column(String(255), default="")
     tailscale_tag: Mapped[str] = mapped_column(String(128), default="")
@@ -74,6 +96,7 @@ class Lease(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), nullable=False)
+    console_id: Mapped[int | None] = mapped_column(ForeignKey("console_config.id"), nullable=True)
     status: Mapped[LeaseStatus] = mapped_column(Enum(LeaseStatus), default=LeaseStatus.active)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -84,6 +107,7 @@ class Lease(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     device: Mapped[Device] = relationship(back_populates="leases")
+    console: Mapped[ConsoleConfig | None] = relationship(back_populates="leases")
 
 
 class AuditLog(Base):

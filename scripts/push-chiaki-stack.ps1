@@ -4,7 +4,9 @@
 
 .DESCRIPTION
   Keeps every container for this job under one compose project / Portainer stack: chiaki-ps5.
-  Syncs sources to /opt/chiaki-ps5 and runs: docker compose -p chiaki-ps5 up -d --build
+  Syncs sources to /opt/chiaki-ps5, removes old containers/images/legacy path,
+  rebuilds session-server + ps5-capture with --no-cache, then force-recreates containers.
+  Keeps .env and the session-data volume (Tailscale/console DB).
 
   Builds install Python deps from PyPI online (compose build.network: host + Docker DNS).
   Password auth: prompts ONCE (or use $env:CHROMEBOX_SSH_PASS) and pushes via Python/paramiko.
@@ -147,17 +149,24 @@ if [ -f /tmp/chiaki-ps5.env.bak ]; then mv /tmp/chiaki-ps5.env.bak "`$STACK/.env
 if [ ! -f "`$STACK/.env" ] && [ -f "`$STACK/.env.example" ]; then cp "`$STACK/.env.example" "`$STACK/.env"; fi
 if [ ! -f "`$STACK/.env" ] && [ -f /opt/chiaki-session-server/.env ]; then cp /opt/chiaki-session-server/.env "`$STACK/.env"; fi
 mkdir -p "`$STACK/client-files"
-if [ -d /opt/chiaki-session-server ]; then (cd /opt/chiaki-session-server && docker compose down 2>/dev/null || true); fi
+echo "cleaning old chiaki residue (containers/images; keep .env + session-data)..."
+if [ -d /opt/chiaki-session-server ]; then
+  (cd /opt/chiaki-session-server && docker compose down --remove-orphans 2>/dev/null || true)
+  rm -rf /opt/chiaki-session-server
+fi
 docker compose -p "`$NAME" down --remove-orphans 2>/dev/null || true
 for c in chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do docker rm -f "`$c" 2>/dev/null || true; done
+docker image rm -f chiaki-session-server:latest chiaki-ps5-capture:latest 2>/dev/null || true
+docker image prune -f >/dev/null 2>&1 || true
 cd "`$STACK"
-docker compose -p "`$NAME" up -d --build
+docker compose -p "`$NAME" build --no-cache --pull session-server ps5-capture
+docker compose -p "`$NAME" up -d --force-recreate --remove-orphans
 docker compose -p "`$NAME" ps
 rm -rf "`$STAGING"
 "@
 
 if ($DryRun) {
-    Write-Host "[dry-run] docker compose -p $StackName up -d --build"
+    Write-Host "[dry-run] fresh build + force-recreate for $StackName"
 } else {
     Invoke-Remote $remote
     Start-Sleep -Seconds 4

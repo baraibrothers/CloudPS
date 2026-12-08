@@ -3,15 +3,22 @@
 #include <sessionserverclient.h>
 #include <settings.h>
 
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSysInfo>
 #include <QUrl>
 #include <QLoggingCategory>
 
+#include <cstring>
+#include <algorithm>
+
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui)
 Q_DECLARE_METATYPE(StreamSessionConnectInfo)
+// RegisteredHost is already Q_DECLARE_METATYPE'd in host.h
 
 SessionServerClient::SessionServerClient(Settings *settings, QObject *parent)
 	: QObject(parent)
@@ -47,6 +54,7 @@ SessionServerClient::SessionServerClient(Settings *settings, QObject *parent)
 
 SessionServerClient::~SessionServerClient()
 {
+	stopEphemeralRegist();
 	cleanupLease(false);
 }
 
@@ -76,14 +84,11 @@ void SessionServerClient::start()
 		emit fatalError(tr("Session server"), tr("No session server URL configured."));
 		return;
 	}
-	// Drop any previous Tailscale identity — stay disconnected until this lease is granted.
-	setState(QStringLiteral("tailscale"), tr("Disconnecting previous Tailscale session..."));
-	QString ts_err;
-	tailscale_->logout(&ts_err);
+	// Leave any previous Tailscale identity until the server grants a fresh auth key.
+	// (We do NOT call `tailscale up --auth-key=…` here — that only happens after a 200 grant.)
 	tailscale_joined_ = false;
-
-	// Install/start Tailscale service (not logged in) so grant → up is fast.
-	setState(QStringLiteral("tailscale"), tr("Checking Tailscale..."));
+	QString ts_err;
+	setState(QStringLiteral("tailscale"), tr("Checking Tailscale install (not joining yet)..."));
 	if(!tailscale_->ensureReady(&ts_err))
 	{
 		setState(QStringLiteral("error"), ts_err);
@@ -93,7 +98,8 @@ void SessionServerClient::start()
 				: ts_err);
 		return;
 	}
-	setState(QStringLiteral("starting"), tr("Contacting session server..."));
+	setState(QStringLiteral("starting"),
+		tr("Contacting session server for lease + Tailscale auth key..."));
 	ensureDeviceRegistered();
 }
 
@@ -114,6 +120,7 @@ void SessionServerClient::retry()
 
 void SessionServerClient::cleanupLease(bool notify_server)
 {
+	stopEphemeralRegist();
 	reminder_minutes_sent_.clear();
 	heartbeat_timer_->stop();
 	busy_poll_timer_->stop();
@@ -140,12 +147,51 @@ void SessionServerClient::cleanupLease(bool notify_server)
 	morning_.fill('\0');
 	morning_.clear();
 	pin_.clear();
+	account_id_.clear();
+	need_ephemeral_regist_ = false;
 	lease_id_.clear();
 	if(busy_)
 	{
 		busy_ = false;
 		emit busyChanged();
 	}
+}
+
+static QString machineFingerprint()
+{
+	// Stable per-PC id from hardware MACs (hashed — raw MAC never leaves the PC).
+	QStringList macs;
+	const auto ifaces = QNetworkInterface::allInterfaces();
+	for(const QNetworkInterface &iface : ifaces)
+	{
+		const auto flags = iface.flags();
+		if(!(flags & QNetworkInterface::IsUp))
+			continue;
+		if(flags & QNetworkInterface::IsLoopBack)
+			continue;
+		const QString hw = iface.hardwareAddress().trimmed().toLower();
+		if(hw.isEmpty() || hw == QStringLiteral("00:00:00:00:00:00"))
+			continue;
+		// Skip typical virtual adapters that change often
+		const QString name = iface.humanReadableName().toLower();
+		if(name.contains(QStringLiteral("virtual"))
+			|| name.contains(QStringLiteral("vpn"))
+			|| name.contains(QStringLiteral("tailscale"))
+			|| name.contains(QStringLiteral("hyper-v"))
+			|| name.contains(QStringLiteral("vmware"))
+			|| name.contains(QStringLiteral("vbox")))
+			continue;
+		macs.append(hw);
+	}
+	macs.removeDuplicates();
+	std::sort(macs.begin(), macs.end());
+	QByteArray material = macs.join(QLatin1Char('|')).toUtf8();
+	if(material.isEmpty())
+		material = QSysInfo::machineUniqueId();
+	if(material.isEmpty())
+		material = QSysInfo::machineHostName().toUtf8();
+	return QString::fromLatin1(
+		QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
 }
 
 void SessionServerClient::ensureDeviceRegistered()
@@ -159,8 +205,11 @@ void SessionServerClient::ensureDeviceRegistered()
 	}
 	setState(QStringLiteral("registering"), tr("Registering this PC with session server..."));
 	pending_ = Pending::Register;
+	QJsonObject body;
+	body.insert(QStringLiteral("label"), QSysInfo::machineHostName());
+	body.insert(QStringLiteral("machine_id"), machineFingerprint());
 	postJson(QStringLiteral("/v1/devices/register"),
-		QByteArrayLiteral("{\"label\":\"chiaki-pc\"}"),
+		QJsonDocument(body).toJson(QJsonDocument::Compact),
 		Pending::Register,
 		false);
 }
@@ -195,7 +244,7 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 	const QJsonDocument doc = QJsonDocument::fromJson(raw, &perr);
 	const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
 
-	if(pending == Pending::End)
+	if(pending == Pending::End || pending == Pending::RegistKeys)
 		return;
 
 	if(reply->error() != QNetworkReply::NoError && status == 0)
@@ -222,6 +271,11 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 				handleBusy(obj);
 				return;
 			}
+			if(status == 202)
+			{
+				handlePending(obj);
+				return;
+			}
 			if(status == 401 || status == 403)
 			{
 				// Token invalid/revoked — clear memory and re-register once
@@ -234,8 +288,14 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 			if(status != 200)
 			{
 				const QString detail = obj.value(QStringLiteral("detail")).toString(tr("Session request failed (%1)").arg(status));
-				setState(QStringLiteral("error"), detail);
-				emit fatalError(tr("Session server"), detail);
+				// No grant payload ⇒ server never minted/returned a Tailscale auth key.
+				const QString msg = tr(
+					"Server did not issue a Tailscale auth key (session not granted).\n%1\n\n"
+					"Fix on the dashboard: PS5 regist/morning keys, real Tailscale tailnet "
+					"(not example.com), Mode=Real, then Accept the pending request.")
+					.arg(detail);
+				setState(QStringLiteral("error"), msg);
+				emit fatalError(tr("Session server"), msg);
 				return;
 			}
 			handleGranted(obj);
@@ -286,6 +346,23 @@ void SessionServerClient::handleRegister(const QJsonObject &obj)
 	requestSession();
 }
 
+void SessionServerClient::handlePending(const QJsonObject &obj)
+{
+	if(busy_)
+	{
+		busy_ = false;
+		emit busyChanged();
+	}
+	lease_id_ = obj.value(QStringLiteral("lease_id")).toString();
+	system_username_ = obj.value(QStringLiteral("system_username")).toString(system_username_);
+	if(!system_username_.isEmpty())
+		emit systemUsernameChanged();
+	setState(QStringLiteral("pending"),
+		tr("Waiting for admin approval on the web dashboard…"));
+	if(!busy_poll_timer_->isActive())
+		busy_poll_timer_->start();
+}
+
 void SessionServerClient::handleBusy(const QJsonObject &obj)
 {
 	busy_ = true;
@@ -312,8 +389,7 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	}
 
 	QString err;
-	StreamSessionConnectInfo info;
-	if(!buildConnectInfo(obj, &info, &err))
+	if(!parseGrantPs5(obj, &err))
 	{
 		setState(QStringLiteral("error"), err);
 		emit fatalError(tr("Session server"), err);
@@ -332,8 +408,17 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	auth_key_ = ts.value(QStringLiteral("auth_key")).toString();
 	const QString hostname = ts.value(QStringLiteral("hostname")).toString(system_username_);
 
-	// Install/start Tailscale if needed, then join with server-issued ephemeral auth key.
-	setState(QStringLiteral("tailscale"), tr("Preparing Tailscale..."));
+	if(auth_key_.startsWith(QStringLiteral("tskey-auth-mock-")))
+	{
+		setState(QStringLiteral("error"),
+			tr("Server issued a mock Tailscale key. Set a real API token and Mode=Real in the admin dashboard."));
+		cleanupLease(true);
+		emit fatalError(tr("Tailscale"),
+			tr("Server is in Tailscale mock mode. Paste a tskey-api-… token in the dashboard and set Mode to Real."));
+		return;
+	}
+
+	setState(QStringLiteral("tailscale"), tr("Joining Tailscale with session auth key..."));
 	QString ts_err;
 	if(!tailscale_->up(auth_key_, hostname, &ts_err))
 	{
@@ -346,8 +431,6 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 		return;
 	}
 	tailscale_joined_ = true;
-
-	// Drop auth key from memory after successful up
 	auth_key_.fill(QChar('0'));
 	auth_key_.clear();
 
@@ -355,28 +438,57 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	heartbeat_timer_->setInterval(qMax(5, heartbeat_interval_sec_) * 1000);
 	heartbeat_timer_->start();
 	countdown_timer_->start();
-	setState(QStringLiteral("connecting"), tr("Connecting to PS5..."));
-	emit sessionReady(info);
+
+	if(need_ephemeral_regist_)
+	{
+		startEphemeralRegist();
+		return;
+	}
+	finishGrantConnect();
 }
 
-bool SessionServerClient::buildConnectInfo(const QJsonObject &obj, StreamSessionConnectInfo *out, QString *error)
+bool SessionServerClient::parseGrantPs5(const QJsonObject &obj, QString *error)
 {
 	const QJsonObject ps5 = obj.value(QStringLiteral("ps5")).toObject();
 	ps5_host_ = ps5.value(QStringLiteral("host")).toString();
 	nickname_ = ps5.value(QStringLiteral("nickname")).toString();
 	target_ = static_cast<ChiakiTarget>(ps5.value(QStringLiteral("target")).toInt(CHIAKI_TARGET_PS5_1));
 	pin_ = ps5.value(QStringLiteral("pin")).toString();
-	regist_key_ = parseRegistKey(ps5.value(QStringLiteral("regist_key")).toString());
-	morning_ = parseMorning(ps5.value(QStringLiteral("morning")).toString());
+	account_id_ = ps5.value(QStringLiteral("account_id")).toString();
+	const QString raw_regist = ps5.value(QStringLiteral("regist_key")).toString();
+	const QString raw_morning = ps5.value(QStringLiteral("morning")).toString();
+	need_ephemeral_regist_ = raw_regist.isEmpty() || raw_morning.isEmpty();
+	regist_key_ = need_ephemeral_regist_ ? QByteArray() : parseRegistKey(raw_regist);
+	morning_ = need_ephemeral_regist_ ? QByteArray() : parseMorning(raw_morning);
 
-	if(ps5_host_.isEmpty() || regist_key_.isEmpty() || morning_.isEmpty())
+	if(ps5_host_.isEmpty())
+	{
+		if(error)
+			*error = tr("Server grant missing PS5 Host");
+		return false;
+	}
+	if(need_ephemeral_regist_)
+	{
+		if(account_id_.isEmpty() || pin_.isEmpty())
+		{
+			if(error)
+				*error = tr("Server grant missing PSN Account-ID / Remote Play PIN for auto-register");
+			return false;
+		}
+		return true;
+	}
+	if(regist_key_.isEmpty() || morning_.isEmpty())
 	{
 		if(error)
 			*error = tr("Incomplete PS5 configuration from server");
 		return false;
 	}
+	return true;
+}
 
-	*out = StreamSessionConnectInfo(
+StreamSessionConnectInfo SessionServerClient::makeConnectInfo() const
+{
+	return StreamSessionConnectInfo(
 		settings_,
 		target_,
 		ps5_host_,
@@ -389,7 +501,139 @@ bool SessionServerClient::buildConnectInfo(const QJsonObject &obj, StreamSession
 		false,
 		false,
 		false);
-	return true;
+}
+
+void SessionServerClient::finishGrantConnect()
+{
+	setState(QStringLiteral("connecting"), tr("Connecting to PS5..."));
+	emit sessionReady(makeConnectInfo());
+}
+
+void SessionServerClient::startEphemeralRegist()
+{
+	stopEphemeralRegist();
+	setState(QStringLiteral("registering"),
+		tr("Registering with PS5 using PSN Account-ID + Remote Play PIN (in memory only)..."));
+
+	const QByteArray account = QByteArray::fromBase64(account_id_.toUtf8());
+	if(account.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE)
+	{
+		setState(QStringLiteral("error"), tr("Invalid PSN Account-ID from server"));
+		cleanupLease(true);
+		emit fatalError(tr("PS5 register"),
+			tr("PSN Account-ID must be %1 bytes base64 (got invalid value from capture).")
+				.arg(CHIAKI_PSN_ACCOUNT_ID_SIZE));
+		return;
+	}
+
+	regist_host_bytes_ = ps5_host_.toUtf8();
+	ChiakiRegistInfo info = {};
+	info.host = regist_host_bytes_.constData();
+	info.target = target_;
+	info.broadcast = false;
+	info.pin = (uint32_t)pin_.toULong();
+	info.console_pin = 0;
+	info.psn_online_id = nullptr;
+	info.holepunch_info = nullptr;
+	info.rudp = nullptr;
+	memcpy(info.psn_account_id, account.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
+
+	chiaki_log_init(&regist_log_, settings_->GetLogLevelMask(), &SessionServerClient::registLogCb, this);
+	const ChiakiErrorCode err = chiaki_regist_start(&regist_, &regist_log_, &info, &SessionServerClient::registEventCb, this);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		setState(QStringLiteral("error"), tr("PS5 regist failed to start"));
+		cleanupLease(true);
+		emit fatalError(tr("PS5 register"), QString::fromLocal8Bit(chiaki_error_string(err)));
+		return;
+	}
+	regist_active_ = true;
+}
+
+void SessionServerClient::stopEphemeralRegist()
+{
+	if(!regist_active_)
+		return;
+	chiaki_regist_stop(&regist_);
+	chiaki_regist_fini(&regist_);
+	regist_active_ = false;
+}
+
+void SessionServerClient::registLogCb(ChiakiLogLevel level, const char *msg, void *user)
+{
+	Q_UNUSED(user);
+	chiaki_log_cb_print(level, msg, nullptr);
+}
+
+void SessionServerClient::registEventCb(ChiakiRegistEvent *event, void *user)
+{
+	auto *self = static_cast<SessionServerClient *>(user);
+	switch(event->type)
+	{
+		case CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS:
+			QMetaObject::invokeMethod(self,
+				std::bind(&SessionServerClient::onEphemeralRegistSuccess, self, RegisteredHost(*event->registered_host)),
+				Qt::QueuedConnection);
+			break;
+		case CHIAKI_REGIST_EVENT_TYPE_FINISHED_FAILED:
+		case CHIAKI_REGIST_EVENT_TYPE_FINISHED_CANCELED:
+			QMetaObject::invokeMethod(self, &SessionServerClient::onEphemeralRegistFailed, Qt::QueuedConnection);
+			break;
+		default:
+			break;
+	}
+}
+
+void SessionServerClient::onEphemeralRegistSuccess(const RegisteredHost &host)
+{
+	if(regist_active_)
+	{
+		chiaki_regist_fini(&regist_);
+		regist_active_ = false;
+	}
+	regist_key_ = host.GetRPRegistKey();
+	if(regist_key_.size() < (int)sizeof(ChiakiConnectInfo::regist_key))
+		regist_key_ += QByteArray(sizeof(ChiakiConnectInfo::regist_key) - regist_key_.size(), '\0');
+	else if(regist_key_.size() > (int)sizeof(ChiakiConnectInfo::regist_key))
+		regist_key_ = regist_key_.left(sizeof(ChiakiConnectInfo::regist_key));
+	morning_ = host.GetRPKey();
+	need_ephemeral_regist_ = false;
+	uploadRegistKeysToServer();
+	finishGrantConnect();
+}
+
+void SessionServerClient::onEphemeralRegistFailed()
+{
+	if(regist_active_)
+	{
+		chiaki_regist_fini(&regist_);
+		regist_active_ = false;
+	}
+	setState(QStringLiteral("error"), tr("PS5 registration failed"));
+	cleanupLease(true);
+	emit fatalError(tr("PS5 register"),
+		tr("Could not register with the PS5 using captured PSN Account-ID + Remote Play PIN. "
+		   "Confirm the PIN is still valid on the console, then Accept again."));
+}
+
+void SessionServerClient::uploadRegistKeysToServer()
+{
+	if(lease_id_.isEmpty() || device_token_.isEmpty())
+		return;
+	// Persist once on the server so later clients skip ephemeral regist.
+	const QByteArray rk = regist_key_;
+	size_t rk_len = 0;
+	while(rk_len < (size_t)rk.size() && rk.at((int)rk_len) != '\0')
+		rk_len++;
+	const QString regist_str = QString::fromLatin1(rk.constData(), (int)rk_len);
+	const QString morning_b64 = QString::fromLatin1(morning_.toBase64());
+	QJsonObject body;
+	body.insert(QStringLiteral("regist_key"), regist_str);
+	body.insert(QStringLiteral("morning"), morning_b64);
+	postJson(QStringLiteral("/v1/sessions/%1/regist-keys").arg(lease_id_),
+		QJsonDocument(body).toJson(QJsonDocument::Compact),
+		Pending::RegistKeys,
+		true);
 }
 
 QByteArray SessionServerClient::parseRegistKey(const QString &raw)
@@ -418,6 +662,12 @@ QByteArray SessionServerClient::parseMorning(const QString &raw)
 
 void SessionServerClient::onPollBusy()
 {
+	// Pending approval: re-request until admin grants (200) or denies (then 202→new or error).
+	if(state_ == QStringLiteral("pending"))
+	{
+		requestSession();
+		return;
+	}
 	pending_ = Pending::Status;
 	QUrl url(base_url_ + QStringLiteral("/v1/sessions/status"));
 	QNetworkRequest req(url);

@@ -16,6 +16,7 @@ class DeviceInfo(BaseModel):
     device_id: str
     system_username: str
     label: str
+    has_machine_id: bool = False
     revoked: bool
     created_at: datetime
 
@@ -45,12 +46,56 @@ class SessionGranted(BaseModel):
     tailscale: TailscalePayload
 
 
+class SessionPending(BaseModel):
+    status: str = "pending"
+    lease_id: str
+    message: str = "Waiting for admin approval"
+    requested_at: datetime
+    system_username: str = ""
+    console_id: int | None = None
+    console_nickname: str = ""
+    console_kind: str = ""
+    console_host: str = ""
+
+
+class ConsoleStatusOut(BaseModel):
+    id: int
+    nickname: str
+    host: str
+    kind: str
+    target: int
+    enabled: bool
+    online: bool
+    available: bool  # online + enabled + not leased
+    lease_status: str | None = None  # pending | active | None
+    holder_username: str | None = None
+    last_ping_at: datetime | None = None
+    last_ping_method: str = ""
+    last_ping_rtt_ms: int | None = None
+    has_regist_key: bool = False
+    has_rp_key: bool = False
+    pin: str = ""
+    account_id: str = ""
+    default_lease_minutes: int = 60
+
+
 class SessionBusy(BaseModel):
     busy: bool = True
     active_lease_id: str
     active_lease_ends_at: datetime
     seconds_remaining: int
     holder_username: str
+
+
+class ApproveRequest(BaseModel):
+    minutes: int = Field(default=60, ge=1, le=24 * 60)
+
+
+class RegistKeysIn(BaseModel):
+    """Ephemeral Chiaki regist result — stored once so later leases skip re-register."""
+
+    regist_key: str
+    morning: str  # base64 or raw morning/rp_key
 
 
 class HeartbeatResponse(BaseModel):
@@ -71,22 +116,30 @@ class SessionStatus(BaseModel):
 class ConsoleConfigIn(BaseModel):
     nickname: str = "PS5"
     host: str
+    kind: str = "ps5"  # ps5 | ps4_pro
     target: int = 1000100
-    rp_regist_key: str
-    rp_key: str
+    rp_regist_key: str = ""
+    rp_key: str = ""
     pin: str = ""
+    account_id: str = ""
     default_lease_minutes: int = Field(default=60, ge=1, le=24 * 60)
+    enabled: bool = True
 
 
 class ConsoleConfigOut(BaseModel):
+    id: int = 1
     nickname: str
     host: str
+    kind: str = "ps5"
     target: int
     pin: str
     account_id: str = ""
     default_lease_minutes: int
+    enabled: bool = True
     has_regist_key: bool
     has_rp_key: bool
+    online: bool = False
+    available: bool = False
     updated_at: datetime
 
 
@@ -103,6 +156,11 @@ class LeaseOut(BaseModel):
     ends_at: datetime
     assigned_hostname: str
     seconds_remaining: int
+    console_id: int | None = None
+    console_nickname: str = ""
+    console_kind: str = ""
+    console_host: str = ""
+    console_online: bool | None = None
 
 
 class AdminLogin(BaseModel):
@@ -118,8 +176,9 @@ class AuditOut(BaseModel):
 
 
 class TailscaleSettingsIn(BaseModel):
-    """Blank api_key keeps the previously stored value. mock=None keeps previous/env."""
+    """Blank auth/api key fields keep previously stored values. mock=None keeps previous/env."""
 
+    tailscale_auth_key: str = ""
     tailscale_api_key: str = ""
     tailscale_tailnet: str = ""
     tailscale_tag: str = ""
@@ -128,6 +187,7 @@ class TailscaleSettingsIn(BaseModel):
 
 
 class TailscaleSettingsOut(BaseModel):
+    has_auth_key: bool
     has_api_key: bool
     tailscale_tailnet: str
     tailscale_tag: str
@@ -135,4 +195,5 @@ class TailscaleSettingsOut(BaseModel):
     public_base_url: str
     source: str  # "database" | "env" | "mixed"
     status: str  # "configured" | "mock" | "missing"
+    mode: str = "auth_key"  # auth_key | api_mint | mock | missing
     updated_at: datetime | None = None

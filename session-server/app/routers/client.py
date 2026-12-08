@@ -8,28 +8,36 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.deps import get_current_device, get_tailscale
-from app.models import Device, Lease
+from app.models import Device, Lease, LeaseStatus
 from app.schemas import (
     DeviceRegisterResponse,
     HeartbeatResponse,
     Ps5Payload,
+    RegistKeysIn,
     SessionBusy,
     SessionGranted,
+    SessionPending,
     SessionStatus,
     TailscalePayload,
 )
 from app.services import (
     BusyError,
     ConfigError,
+    NoConsoleAvailableError,
     NotFoundError,
-    active_lease,
+    audit,
+    blocking_lease,
     end_lease,
     get_or_create_console,
     heartbeat_lease,
+    pick_available_console,
     register_device,
     request_session,
     seconds_remaining,
+    stash_auth_key,
+    take_auth_key,
 )
+from app.models import ConsoleConfig
 from app.tailscale import TailscaleClient
 
 router = APIRouter(prefix="/v1", tags=["client"])
@@ -37,6 +45,7 @@ router = APIRouter(prefix="/v1", tags=["client"])
 
 class RegisterBody(BaseModel):
     label: str = ""
+    machine_id: str = ""  # stable per-PC id (hashed MAC / machine GUID)
 
 
 def _granted_payload(lease: Lease, device: Device, console, settings: Settings, auth_key: str) -> SessionGranted:
@@ -60,7 +69,7 @@ def _granted_payload(lease: Lease, device: Device, console, settings: Settings, 
 
 @router.post("/devices/register", response_model=DeviceRegisterResponse)
 def devices_register(body: RegisterBody, db: Session = Depends(get_db)) -> DeviceRegisterResponse:
-    device, token = register_device(db, label=body.label)
+    device, token = register_device(db, label=body.label, machine_id=body.machine_id)
     return DeviceRegisterResponse(
         device_id=device.id,
         token=token,
@@ -69,16 +78,26 @@ def devices_register(body: RegisterBody, db: Session = Depends(get_db)) -> Devic
 
 
 @router.get("/sessions/status", response_model=SessionStatus)
-def sessions_status(db: Session = Depends(get_db)) -> SessionStatus:
-    lease = active_lease(db)
+def sessions_status(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> SessionStatus:
+    # Not busy if at least one console could take a new session.
+    try:
+        pick_available_console(db, settings, refresh=False)
+        return SessionStatus(busy=False)
+    except NoConsoleAvailableError:
+        pass
+    lease = blocking_lease(db)
     if not lease:
         return SessionStatus(busy=False)
     holder = db.get(Device, lease.device_id)
+    remaining = seconds_remaining(lease.ends_at) if lease.status == LeaseStatus.active else 0
     return SessionStatus(
         busy=True,
         active_lease_id=lease.id,
         active_lease_ends_at=lease.ends_at,
-        seconds_remaining=seconds_remaining(lease.ends_at),
+        seconds_remaining=remaining,
         holder_username=holder.system_username if holder else None,
     )
 
@@ -90,24 +109,67 @@ async def sessions_request(
     ts: TailscaleClient = Depends(get_tailscale),
     device: Device = Depends(get_current_device),
 ):
-    console = get_or_create_console(db, settings)
+    """Request a session. Creates a *pending* lease until admin approves.
+
+    On approve the server captures PIN and mints a Tailscale auth key; the client
+    polls this endpoint and receives the full grant (200) once approved.
+    """
     try:
         lease = await request_session(db, settings, ts, device)
     except BusyError as exc:
+        remaining = (
+            seconds_remaining(exc.lease.ends_at)
+            if exc.lease.status == LeaseStatus.active
+            else 0
+        )
         body = SessionBusy(
             active_lease_id=exc.lease.id,
             active_lease_ends_at=exc.lease.ends_at,
-            seconds_remaining=seconds_remaining(exc.lease.ends_at),
+            seconds_remaining=remaining,
             holder_username=exc.holder_username,
         )
         return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
+    except NoConsoleAvailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    auth_key = getattr(lease, "_auth_key_plaintext", None)
+    if lease.status == LeaseStatus.pending:
+        cons = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
+        nick = cons.nickname if cons else ""
+        pending = SessionPending(
+            lease_id=lease.id,
+            requested_at=lease.created_at or lease.starts_at,
+            system_username=device.system_username,
+            message=(
+                f"Console {nick} reserved — waiting for admin to set minutes and Accept"
+                if nick
+                else "Waiting for admin approval — open the dashboard to accept and set minutes"
+            ),
+            console_id=lease.console_id,
+            console_nickname=nick,
+            console_kind=(cons.kind if cons else "") or "",
+            console_host=(cons.host if cons else "") or "",
+        )
+        return JSONResponse(status_code=202, content=pending.model_dump(mode="json"))
+
+    # Active lease for this device — deliver grant (auth key from stash or stored key).
+    console = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
+    if not console:
+        console = get_or_create_console(db, settings)
+    has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
+    has_regist_inputs = bool(console.host and console.account_id and console.pin)
+    if not (has_stream_keys or has_regist_inputs):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "console not configured — need Host + PSN Account-ID + Remote Play PIN "
+                "or saved regist/morning"
+            ),
+        )
+
+    auth_key = getattr(lease, "_auth_key_plaintext", None) or take_auth_key(lease.id)
     if not auth_key:
-        # Reclaiming existing lease for same device — do not re-issue secrets without new key.
-        # Create a fresh key for reconnect.
         auth = await ts.create_auth_key(
             hostname=lease.assigned_hostname,
             expires_at=lease.ends_at,
@@ -116,8 +178,47 @@ async def sessions_request(
         lease.tailscale_auth_key_id = auth.key_id
         db.commit()
         auth_key = auth.key
+        stash_auth_key(lease.id, auth_key)
+        # Deliver once — pop so we do not keep plaintext longer than needed.
+        take_auth_key(lease.id)
 
     return _granted_payload(lease, device, console, settings, auth_key)
+
+
+@router.post("/sessions/{lease_id}/regist-keys")
+def sessions_regist_keys(
+    lease_id: str,
+    body: RegistKeysIn,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    device: Device = Depends(get_current_device),
+):
+    """Client finished ephemeral PS5 regist — persist keys if server has none yet."""
+    lease = db.get(Lease, lease_id)
+    if not lease or lease.device_id != device.id:
+        raise HTTPException(status_code=404, detail="lease not found")
+    if lease.status != LeaseStatus.active:
+        raise HTTPException(status_code=409, detail="lease not active")
+
+    console = get_or_create_console(db, settings)
+    if console.rp_regist_key and console.rp_key:
+        return {"ok": True, "stored": False, "reason": "already_configured"}
+
+    regist = (body.regist_key or "").strip()
+    morning = (body.morning or "").strip()
+    if not regist or not morning:
+        raise HTTPException(status_code=400, detail="regist_key and morning required")
+
+    console.rp_regist_key = regist
+    console.rp_key = morning
+    audit(
+        db,
+        "console_regist_from_client",
+        f"lease={lease_id} device={device.system_username}",
+        actor=device.system_username,
+    )
+    db.commit()
+    return {"ok": True, "stored": True}
 
 
 @router.post("/sessions/{lease_id}/heartbeat", response_model=HeartbeatResponse)

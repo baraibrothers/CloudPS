@@ -22,7 +22,7 @@ docker compose up -d --build
 curl http://127.0.0.1:8080/health
 ```
 
-Admin UI (Chromebox publish port): `http://<host>:18080/`
+Admin UI: `https://cloudps5.knightflix.in/` (LAN: `http://<host>:18080/`)
 
 ## Deploy to Chromebox
 
@@ -37,8 +37,8 @@ See [`scripts/setup-chromebox-ssh.md`](../scripts/setup-chromebox-ssh.md).
 ## Client
 
 ```text
-chiaki-ng.exe --session-server http://192.168.1.7:18080
-chiaki-ng.exe --opengl --session-server http://192.168.1.7:18080
+chiaki-ng.exe --session-server https://cloudps5.knightflix.in
+chiaki-ng.exe --opengl --session-server https://cloudps5.knightflix.in
 ```
 
-PS5 secrets stay on the server. Clients only persist device token + assigned `system_username`.
+PS5 secrets stay on the server. Clients only persist the session-server URL (no PS5 keys on disk in managed mode).

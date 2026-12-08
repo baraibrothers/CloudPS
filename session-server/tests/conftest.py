@@ -13,9 +13,12 @@ os.environ["ADMIN_SESSION_SECRET"] = "test-secret"
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["SESSION_DEFAULT_MINUTES"] = "30"
 os.environ["TAILSCALE_API_KEY"] = ""
+# Avoid hanging session grants on live Chromebox capture during unit tests
+os.environ["CAPTURE_URL"] = ""
 
 from app import database as dbmod
 from app.config import get_settings
+from app.console_probe import ProbeResult
 from app.main import create_app
 from app.services import get_or_create_console
 
@@ -42,6 +45,20 @@ def db(db_engine) -> Generator[Session, None, None]:
         session.close()
 
 
+@pytest.fixture(autouse=True)
+def _consoles_probe_online(monkeypatch):
+    """Unit tests assume LAN consoles respond so request/approve can proceed."""
+
+    def _online(host: str, capture_url: str = "") -> ProbeResult:
+        del capture_url
+        if not (host or "").strip():
+            return ProbeResult(online=False, method="test", detail="empty")
+        return ProbeResult(online=True, method="test", rtt_ms=1.0)
+
+    monkeypatch.setattr("app.services.probe_console_host", _online)
+    monkeypatch.setattr("app.console_probe.probe_console_host", _online)
+
+
 @pytest.fixture()
 def client(db_engine) -> Generator[TestClient, None, None]:
     get_settings.cache_clear()
@@ -53,6 +70,9 @@ def client(db_engine) -> Generator[TestClient, None, None]:
     console = get_or_create_console(seed, settings)
     console.host = "100.64.0.10"
     console.nickname = "PS5-TEST"
+    console.kind = "ps5"
+    console.enabled = True
+    console.last_online = True
     console.rp_regist_key = "registkeytest"
     console.rp_key = "morningkeytest=="
     console.default_lease_minutes = 30

@@ -15,11 +15,12 @@ class Settings(BaseSettings):
     heartbeat_interval_sec: int = 15
     heartbeat_grace_sec: int = 90
     sweeper_interval_sec: int = 15
-    tailscale_api_key: str = ""
+    tailscale_auth_key: str = ""  # tskey-auth-… handed to Chiaki clients
+    tailscale_api_key: str = ""  # optional tskey-api-… for mint/cleanup
     tailscale_tailnet: str = "-"
     tailscale_tag: str = "tag:chiaki-session"
     tailscale_mock: bool = False
-    public_base_url: str = "http://192.168.1.7:18080"
+    public_base_url: str = "https://cloudps5.knightflix.in"
     cors_origins: str = "*"
     # ps5-capture service (ActRemoteLink wrapper) — Chromebox host port 18082
     capture_url: str = "http://192.168.1.7:18082"

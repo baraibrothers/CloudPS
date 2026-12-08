@@ -12,14 +12,16 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SessionServerUrl = "http://192.168.1.7:18080",
+    [string]$SessionServerUrl = "https://cloudps5.knightflix.in",
+    [string]$ConfigUrl = "https://raw.githubusercontent.com/baraibrothers/Button-config/main/Button.json",
     [string]$BuildDir = "",
     [string]$OutDir = "",
     [switch]$PackageOnly,
     [switch]$SkipToolInstall,
     [switch]$SkipDeps,
     [switch]$CleanBuild,
-    [switch]$SkipZip
+    [switch]$SkipZip,
+    [switch]$StaticSessionUrl
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,10 +34,32 @@ $ShareZip = Join-Path $ClientFiles "chiaki-ng-share.zip"
 $DepFolder = Join-Path $RepoRoot "deps"
 $VcpkgBin = Join-Path $BuildDir "vcpkg_installed\x64-windows\bin"
 
+# Always capture a transcript so UAC-elevated windows (or Cursor) still leave a readable log.
+$ChiakiShareLog = $env:CHIAKI_SHARE_LOG
+if (-not $ChiakiShareLog) {
+    $ChiakiShareLog = Join-Path $RepoRoot "dist\build-chiaki-share-latest.log"
+}
+New-Item -ItemType Directory -Force -Path (Split-Path $ChiakiShareLog -Parent) | Out-Null
+try {
+    Start-Transcript -Path $ChiakiShareLog -Force | Out-Null
+} catch {
+    Write-Warning "Could not start transcript at $ChiakiShareLog : $($_.Exception.Message)"
+}
+trap {
+    Write-Host "BUILD FAILED: $_" -ForegroundColor Red
+    try { Stop-Transcript | Out-Null } catch { }
+    break
+}
+
 Write-Host "Repo: $RepoRoot"
 Write-Host "BuildDir: $BuildDir"
 Write-Host "OutDir: $OutDir"
-Write-Host "Session server: $SessionServerUrl"
+Write-Host "Log: $ChiakiShareLog"
+if ($StaticSessionUrl) {
+    Write-Host "Session server (static): $SessionServerUrl"
+} else {
+    Write-Host "Session server: dynamic from $ConfigUrl (fallback $SessionServerUrl)"
+}
 
 function Find-ChiakiExe {
     $candidates = @(
@@ -86,16 +110,22 @@ if (-not $Exe) {
 }
 
 # ---- package ----
+# Stage into OutDir.new so the previous portable folder stays until the new
+# package + zip both succeed; then swap and delete the old build.
 Write-Host ""
 Write-Host "Packaging shareable portable app from $Exe" -ForegroundColor Cyan
-# Unlock package dir if a previous chiaki.exe is still running
+$OutDirFinal = $OutDir
+$OutDir = "$OutDirFinal.new"
+$HadOldBuild = Test-Path $OutDirFinal
+
+# Unlock package dirs if a previous chiaki.exe is still running
 Get-Process -Name "chiaki","Chiaki" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 if (Test-Path $OutDir) {
     try {
         Remove-Item -Recurse -Force $OutDir -ErrorAction Stop
     } catch {
-        Write-Warning "Could not clear OutDir (file in use). Retrying..."
+        Write-Warning "Could not clear staging OutDir (file in use). Retrying..."
         Start-Sleep -Seconds 2
         Get-Process -Name "chiaki","Chiaki" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         cmd /c "rmdir /s /q `"$OutDir`""
@@ -127,13 +157,20 @@ if ((Test-Path $qmlImportSrc) -and -not (Test-Path $qmlImport)) {
 $windeploy = Get-Command windeployqt.exe -ErrorAction SilentlyContinue
 if (-not $windeploy) {
     $qtCandidates = @(
+        "$env:LOCALAPPDATA\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe",
+        "$env:LOCALAPPDATA\Qt\6.7.3\msvc2022_64\bin\windeployqt.exe",
         "C:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe",
         "C:\Qt\6.7.3\msvc2022_64\bin\windeployqt.exe",
         "C:\Qt\6.6.3\msvc2019_64\bin\windeployqt.exe"
     )
     if ($env:QTDIR) { $qtCandidates = @((Join-Path $env:QTDIR "bin\windeployqt.exe")) + $qtCandidates }
+    # Prefer the Qt that linked this chiaki.exe (from build include path / dumpbin path hints)
+    $localQt = Get-ChildItem "$env:LOCALAPPDATA\Qt" -Recurse -Filter "windeployqt.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match 'msvc2022_64\\bin\\windeployqt\.exe$' } |
+        Select-Object -First 3 -ExpandProperty FullName
+    if ($localQt) { $qtCandidates = @($localQt) + $qtCandidates }
     foreach ($p in $qtCandidates) {
-        if (Test-Path $p) { $windeploy = Get-Item $p; break }
+        if ($p -and (Test-Path $p)) { $windeploy = Get-Item $p; break }
     }
 }
 if ($windeploy) {
@@ -141,9 +178,9 @@ if ($windeploy) {
     $wd = if ($windeploy.Source) { $windeploy.Source } else { $windeploy.FullName }
     Write-Host "Running windeployqt: $wd"
     & $wd --no-translations --qmldir=$qmlDir --release (Join-Path $OutDir "chiaki.exe")
-    if ($LASTEXITCODE -ne 0) { Write-Warning "windeployqt returned $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit $LASTEXITCODE" }
 } else {
-    Write-Warning "windeployqt.exe not found — portable app may miss Qt DLLs."
+    throw "windeployqt.exe not found — cannot build a portable package (looked under LOCALAPPDATA\Qt and C:\Qt)."
 }
 
 Write-Host "Copying runtime DLLs..."
@@ -198,23 +235,37 @@ if ($dumpbin) {
             $found = @(
                 (Join-Path $VcpkgBin $d),
                 (Join-Path $depBin $d),
-                (Join-Path $BuildDir $d)
-            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+                (Join-Path $BuildDir $d),
+                (Join-Path (Split-Path $wd -Parent) $d)
+            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
             if ($found) {
                 Copy-Item $found $OutDir -Force
                 Write-Host "  + repaired $d from $found"
             }
         }
+        $still = @($missing | Where-Object { -not (Test-Path (Join-Path $OutDir $_)) })
+        if ($still.Count -gt 0) {
+            throw ("Portable package missing required DLLs after deploy/repair: " + ($still -join ', '))
+        }
     }
 }
 
-# Ship Tailscale bootstrap next to the EXE (runs before Chiaki; UAC-friendly)
+if (-not (Test-Path (Join-Path $OutDir "Qt6Core.dll"))) {
+    throw "Packaging incomplete: Qt6Core.dll missing from $OutDir (windeployqt did not run correctly)."
+}
+
+# Ship Tailscale bootstrap + remote config resolver next to the EXE
 $ensureTsSrc = Join-Path $PSScriptRoot "ensure-tailscale.ps1"
 if (Test-Path $ensureTsSrc) {
     Copy-Item $ensureTsSrc (Join-Path $OutDir "ensure-tailscale.ps1") -Force
 }
+$resolveCfgSrc = Join-Path $PSScriptRoot "resolve-chiaki-config.ps1"
+if (Test-Path $resolveCfgSrc) {
+    Copy-Item $resolveCfgSrc (Join-Path $OutDir "resolve-chiaki-config.ps1") -Force
+}
 
-$launcherNormal = @"
+if ($StaticSessionUrl) {
+    $launcherNormal = @"
 @echo off
 setlocal
 cd /d "%~dp0"
@@ -227,7 +278,7 @@ if errorlevel 1 (
 )
 start "" "%~dp0chiaki.exe" --session-server "$SessionServerUrl" %*
 "@
-$launcherGl = @"
+    $launcherGl = @"
 @echo off
 setlocal
 cd /d "%~dp0"
@@ -240,37 +291,156 @@ if errorlevel 1 (
 )
 start "" "%~dp0chiaki.exe" --opengl --session-server "$SessionServerUrl" %*
 "@
+    $readmeSessionLine = "Session server (static): $SessionServerUrl"
+} else {
+    # Dynamic: fetch session URL from shared Button.json at launch
+    # Write URL to a temp file (avoids cmd `for /f` backticks, which PowerShell here-strings eat).
+    $launcherNormal = @"
+@echo off
+setlocal
+cd /d "%~dp0"
+echo Preparing Tailscale (approve UAC if prompted)...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+if errorlevel 1 (
+  echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
+  pause
+  exit /b 1
+)
+echo Resolving session server from remote config...
+set "SESSION_URL_FILE=%TEMP%\chiaki-session-url.txt"
+del /q "%SESSION_URL_FILE%" 2>nul
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0resolve-chiaki-config.ps1" -ConfigUrl "$ConfigUrl" -FallbackUrl "$SessionServerUrl" -OutFile "%SESSION_URL_FILE%"
+if errorlevel 1 (
+  echo Failed to resolve session server URL.
+  pause
+  exit /b 1
+)
+set /p SESSION_URL=<"%SESSION_URL_FILE%"
+del /q "%SESSION_URL_FILE%" 2>nul
+if not defined SESSION_URL (
+  echo Failed to resolve session server URL.
+  pause
+  exit /b 1
+)
+echo Session server: %SESSION_URL%
+start "" "%~dp0chiaki.exe" --session-server "%SESSION_URL%" %*
+"@
+    $launcherGl = @"
+@echo off
+setlocal
+cd /d "%~dp0"
+echo Preparing Tailscale (approve UAC if prompted)...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+if errorlevel 1 (
+  echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
+  pause
+  exit /b 1
+)
+echo Resolving session server from remote config...
+set "SESSION_URL_FILE=%TEMP%\chiaki-session-url.txt"
+del /q "%SESSION_URL_FILE%" 2>nul
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0resolve-chiaki-config.ps1" -ConfigUrl "$ConfigUrl" -FallbackUrl "$SessionServerUrl" -OutFile "%SESSION_URL_FILE%"
+if errorlevel 1 (
+  echo Failed to resolve session server URL.
+  pause
+  exit /b 1
+)
+set /p SESSION_URL=<"%SESSION_URL_FILE%"
+del /q "%SESSION_URL_FILE%" 2>nul
+if not defined SESSION_URL (
+  echo Failed to resolve session server URL.
+  pause
+  exit /b 1
+)
+echo Session server: %SESSION_URL%
+start "" "%~dp0chiaki.exe" --opengl --session-server "%SESSION_URL%" %*
+"@
+    $readmeSessionLine = @"
+Session server: resolved at launch from
+  $ConfigUrl
+Fallback if offline: $SessionServerUrl
+"@
+}
+
 Set-Content -Path (Join-Path $OutDir "Chiaki-PS5.bat") -Value $launcherNormal -Encoding ASCII
 Set-Content -Path (Join-Path $OutDir "Chiaki-PS5-OpenGL.bat") -Value $launcherGl -Encoding ASCII
 
 $readme = @"
 Chiaki-ng managed PS5 client
 ============================
-Session server: $SessionServerUrl
+$readmeSessionLine
 
 Launch (use the .bat, not chiaki.exe alone):
   Chiaki-PS5.bat           (default / Vulkan)
   Chiaki-PS5-OpenGL.bat    (OpenGL)
 
 On first launch the .bat installs/starts Tailscale if needed (UAC may appear),
+resolves the session server URL from the shared Knightflix config JSON,
 then Chiaki joins with an auth key from the session server.
 
-Requirements:
-  - Network path to $SessionServerUrl
-
-Admin UI: $SessionServerUrl/
-Client download page (after stack deploy): http://192.168.1.7:18081/
+Edit chiaki.sessionServerUrl in Button.json to change the endpoint without
+rebuilding this client.
 "@
 Set-Content -Path (Join-Path $OutDir "README.txt") -Value $readme -Encoding UTF8
 
 New-Item -ItemType Directory -Force -Path $ClientFiles | Out-Null
+# Compress-Archive requires a .zip extension on the destination path
+$ZipStaged = Join-Path $ClientFiles "chiaki-ng-share.new.zip"
 if (-not $SkipZip) {
-    if (Test-Path $ShareZip) { Remove-Item -Force $ShareZip }
-    Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $ShareZip -Force
+    if (Test-Path $ZipStaged) { Remove-Item -Force $ZipStaged }
+    Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $ZipStaged -Force
+    Write-Host "Staged zip: $ZipStaged"
+}
+
+# New package is complete — replace old portable folder, then old zip
+function Remove-TreeForced([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    try {
+        Remove-Item -Recurse -Force $Path -ErrorAction Stop
+    } catch {
+        Get-Process -Name "chiaki","Chiaki" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        cmd /c "rmdir /s /q `"$Path`""
+        if (Test-Path $Path) { throw "Cannot remove old build at $Path — close Explorer/chiaki using that folder and retry." }
+    }
+}
+
+if ($HadOldBuild) {
+    Write-Host "Removing old build: $OutDirFinal"
+    Remove-TreeForced $OutDirFinal
+    Write-Host "Old build deleted."
+}
+Rename-Item -Path $OutDir -NewName (Split-Path $OutDirFinal -Leaf)
+$OutDir = $OutDirFinal
+
+if (-not $SkipZip) {
+    if (Test-Path $ShareZip) {
+        Write-Host "Removing old zip: $ShareZip"
+        Remove-Item -Force $ShareZip
+        Write-Host "Old zip deleted."
+    }
+    Rename-Item -Path $ZipStaged -NewName (Split-Path $ShareZip -Leaf)
     Write-Host "Wrote $ShareZip"
 }
 
+$OutDirAbs = (Resolve-Path $OutDir).Path
+$ShareZipAbs = if (-not $SkipZip -and (Test-Path $ShareZip)) { (Resolve-Path $ShareZip).Path } else { $ShareZip }
+$marker = Join-Path $RepoRoot "dist\last-chiaki-share-locations.txt"
+New-Item -ItemType Directory -Force -Path (Split-Path $marker -Parent) | Out-Null
+@(
+    "NEW_BUILD=$OutDirAbs"
+    "ZIP=$ShareZipAbs"
+) | Set-Content -Path $marker -Encoding ASCII
+
 Write-Host ""
-Write-Host "Share folder: $OutDir" -ForegroundColor Green
-Write-Host "Stack download zip: $ShareZip"
+Write-Host "============================================================" -ForegroundColor Green
+Write-Host " NEW BUILD LOCATION:" -ForegroundColor Green
+Write-Host "   $OutDirAbs" -ForegroundColor Yellow
+if (-not $SkipZip) {
+    Write-Host " ZIP LOCATION:" -ForegroundColor Green
+    Write-Host "   $ShareZipAbs" -ForegroundColor Yellow
+}
+Write-Host "============================================================" -ForegroundColor Green
 Write-Host "Next: scripts\push-chiaki-stack.bat"
+Write-Host "Log: $ChiakiShareLog"
+try { Stop-Transcript | Out-Null } catch { }
