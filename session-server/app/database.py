@@ -75,3 +75,20 @@ def init_db() -> None:
             cols = {row[1] for row in conn.execute(text("PRAGMA table_info(console_config)"))}
             if "account_id" not in cols:
                 conn.execute(text("ALTER TABLE console_config ADD COLUMN account_id VARCHAR(64) DEFAULT ''"))
+            # server_settings created via create_all; ensure columns if an older empty table exists
+            ss_exists = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='server_settings'")
+            ).fetchone()
+            if ss_exists:
+                ss_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(server_settings)"))}
+                alters = {
+                    "tailscale_api_key": "ALTER TABLE server_settings ADD COLUMN tailscale_api_key TEXT DEFAULT ''",
+                    "tailscale_tailnet": "ALTER TABLE server_settings ADD COLUMN tailscale_tailnet VARCHAR(255) DEFAULT ''",
+                    "tailscale_tag": "ALTER TABLE server_settings ADD COLUMN tailscale_tag VARCHAR(128) DEFAULT ''",
+                    "tailscale_mock": "ALTER TABLE server_settings ADD COLUMN tailscale_mock BOOLEAN",
+                    "public_base_url": "ALTER TABLE server_settings ADD COLUMN public_base_url VARCHAR(512) DEFAULT ''",
+                    "updated_at": "ALTER TABLE server_settings ADD COLUMN updated_at DATETIME",
+                }
+                for col, sql in alters.items():
+                    if col not in ss_cols:
+                        conn.execute(text(sql))

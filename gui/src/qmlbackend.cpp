@@ -355,15 +355,27 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         createSession(info);
     });
     connect(session_server, &SessionServerClient::leaseExpired, this, [this]() {
-        emit error(tr("Session time expired"), tr("Your allotted PS5 session time has ended."));
+        emit error(tr("Session time expired"),
+            tr("Your allotted PS5 session time has ended. Tailscale was disconnected — request a new lease to reconnect."));
+        if(session)
+            stopSession(false);
+        // cleanupLease (incl. Tailscale logout) already ran in the countdown; keep flag consistent.
+        managed_session_active = false;
+    });
+    connect(session_server, &SessionServerClient::leaseRevoked, this, [this]() {
+        emit error(tr("Session revoked"),
+            tr("The session was ended by the server admin. Tailscale was disconnected."));
         if(session)
             stopSession(false);
         managed_session_active = false;
     });
-    connect(session_server, &SessionServerClient::leaseRevoked, this, [this]() {
-        emit error(tr("Session revoked"), tr("The session was ended by the server admin."));
-        if(session)
+    // App quit / window close: end lease and disconnect Tailscale before process exit.
+    connect(qApp, &QGuiApplication::aboutToQuit, this, [this]() {
+        if(!session_server || !session_server->configured())
+            return;
+        if(session && managed_session_active)
             stopSession(false);
+        session_server->cleanupLease(true);
         managed_session_active = false;
     });
     connect(session_server, &SessionServerClient::timeReminder, this, [this](int minutesLeft) {
@@ -576,6 +588,17 @@ void QmlBackend::teardownSession()
         session_server->cleanupLease(true);
         managed_session_active = false;
     }
+    // Scrub PS5 secrets from in-memory connect info after managed (or any) teardown.
+    if(settings->IsManagedSessionMode())
+    {
+        session_info.regist_key.fill('\0');
+        session_info.regist_key.clear();
+        session_info.morning.fill('\0');
+        session_info.morning.clear();
+        session_info.initial_login_pin.clear();
+        session_info.host.clear();
+        session_info.nickname.clear();
+    }
 }
 
 QmlMainWindow *QmlBackend::qmlWindow() const
@@ -608,7 +631,14 @@ void QmlBackend::goToSleep()
         session->Stop();
         if(!session_info.duid.isEmpty())
             psnCancel(true);
-        resume_session = true;
+        // Managed mode: never keep PS5 secrets to resume offline — end lease and scrub.
+        if(settings->IsManagedSessionMode() || managed_session_active)
+        {
+            resume_session = false;
+            teardownSession();
+        }
+        else
+            resume_session = true;
     }
 }
 void QmlBackend::resumeFromSleep()
@@ -1346,6 +1376,8 @@ void QmlBackend::wakeUpHost(int index, QString nickname)
 
 void QmlBackend::setConsolePin(int index, QString console_pin)
 {
+    if(settings->IsManagedSessionMode())
+        return;
     auto server = displayServerAt(index);
     if (!server.valid)
         return;
@@ -1409,6 +1441,15 @@ QVariantList QmlBackend::hiddenHosts() const
 
 bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback)
 {
+    if(settings->IsManagedSessionMode())
+    {
+        emit error(tr("Managed session"),
+            tr("This Chiaki client is controlled by the session server. PS5 registration keys are not stored on this PC."));
+        QJSValue cb = callback;
+        if(cb.isCallable())
+            cb.call({QString(), false, true});
+        return false;
+    }
     ChiakiRegistInfo info = {};
     QByteArray hostb = host.toUtf8();
     info.host = hostb.constData();
@@ -1510,6 +1551,12 @@ void QmlBackend::autoRegister()
 
 void QmlBackend::finishAutoRegister(const ChiakiRegisteredHost &host)
 {
+    if(settings->IsManagedSessionMode())
+    {
+        emit error(tr("Managed session"),
+            tr("This Chiaki client is controlled by the session server. PS5 registration keys are not stored on this PC."));
+        return;
+    }
     QString nickname(host.server_nickname);
     if(!regist_dialog_server.discovery_host.ps5 && regist_dialog_server.discovery_host.host_name != nickname)
     {

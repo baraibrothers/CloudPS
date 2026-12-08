@@ -63,3 +63,10 @@ sdl2-compat-extract/
 aqtinstall.log
 auto_capture/__pycache__/
 auto_capture/**/__pycache__/
+auto_capture/wheels/*.whl
+test/munit/
+third-party/cpp-steam-tools/
+third-party/curl/
+third-party/gf-complete/
+third-party/jerasure/
+third-party/nanopb/

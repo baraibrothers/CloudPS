@@ -19,26 +19,46 @@ class AuthKeyResult:
     key_id: str
 
 
+@dataclass
+class EffectiveTailscaleConfig:
+    api_key: str
+    tailnet: str
+    tag: str
+    mock: bool
+    public_base_url: str = ""
+
+    @classmethod
+    def from_env_settings(cls, settings: Settings) -> EffectiveTailscaleConfig:
+        return cls(
+            api_key=settings.tailscale_api_key or "",
+            tailnet=settings.tailscale_tailnet or "-",
+            tag=settings.tailscale_tag or "tag:chiaki-session",
+            mock=bool(settings.tailscale_mock),
+            public_base_url=settings.public_base_url or "",
+        )
+
+
 class TailscaleClient:
     """Tailscale control-plane client. Mock mode used in tests / when no API key."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, effective: EffectiveTailscaleConfig | None = None):
         self.settings = settings
+        self.effective = effective or EffectiveTailscaleConfig.from_env_settings(settings)
         self._mock_keys: dict[str, str] = {}
         self._mock_nodes: dict[str, str] = {}
 
     @property
     def mock(self) -> bool:
-        return self.settings.tailscale_mock or not self.settings.tailscale_api_key
+        return self.effective.mock or not self.effective.api_key
 
     def _headers(self) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {self.settings.tailscale_api_key}",
+            "Authorization": f"Bearer {self.effective.api_key}",
             "Content-Type": "application/json",
         }
 
     def _base(self) -> str:
-        tailnet = self.settings.tailscale_tailnet
+        tailnet = self.effective.tailnet
         return f"https://api.tailscale.com/api/v2/tailnet/{tailnet}"
 
     async def create_auth_key(
@@ -65,7 +85,7 @@ class TailscaleClient:
                         "reusable": False,
                         "ephemeral": True,
                         "preauthorized": True,
-                        "tags": [self.settings.tailscale_tag],
+                        "tags": [self.effective.tag],
                     }
                 }
             },

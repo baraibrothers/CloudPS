@@ -115,3 +115,24 @@ class AuditOut(BaseModel):
     detail: str
     actor: str
     created_at: datetime
+
+
+class TailscaleSettingsIn(BaseModel):
+    """Blank api_key keeps the previously stored value. mock=None keeps previous/env."""
+
+    tailscale_api_key: str = ""
+    tailscale_tailnet: str = ""
+    tailscale_tag: str = ""
+    tailscale_mock: bool | None = None
+    public_base_url: str = ""
+
+
+class TailscaleSettingsOut(BaseModel):
+    has_api_key: bool
+    tailscale_tailnet: str
+    tailscale_tag: str
+    tailscale_mock: bool
+    public_base_url: str
+    source: str  # "database" | "env" | "mixed"
+    status: str  # "configured" | "mock" | "missing"
+    updated_at: datetime | None = None

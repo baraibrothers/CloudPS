@@ -54,6 +54,21 @@ class ConsoleConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class ServerSettings(Base):
+    """Singleton row for admin-editable runtime settings (overrides .env when set)."""
+
+    __tablename__ = "server_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    tailscale_api_key: Mapped[str] = mapped_column(Text, default="")
+    tailscale_tailnet: Mapped[str] = mapped_column(String(255), default="")
+    tailscale_tag: Mapped[str] = mapped_column(String(128), default="")
+    # None = inherit from env; True/False = force
+    tailscale_mock: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    public_base_url: Mapped[str] = mapped_column(String(512), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class Lease(Base):
     __tablename__ = "leases"
 

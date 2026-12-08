@@ -1,7 +1,8 @@
 @echo off
 setlocal
 cd /d "%~dp0\.."
-echo NOTE: Prefer push-chiaki-stack.bat for the full chiaki-ps5 Portainer stack.
+echo NOTE: deploy-session-server now updates the chiaki-ps5 stack (same as push-chiaki-stack).
+echo This avoids the "chiaki-session-server name already in use" conflict.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0deploy-session-server.ps1" %*
 set ERR=%ERRORLEVEL%
 if %ERR% neq 0 (

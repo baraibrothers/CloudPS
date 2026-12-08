@@ -6,9 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import AuditLog, ConsoleConfig, Device, Lease, LeaseStatus, utcnow
+from app.models import AuditLog, ConsoleConfig, Device, Lease, LeaseStatus, ServerSettings, utcnow
 from app.security import generate_device_token, generate_system_username, hash_token
-from app.tailscale import TailscaleClient
+from app.tailscale import EffectiveTailscaleConfig, TailscaleClient
 
 
 class BusyError(Exception):
@@ -41,6 +41,36 @@ def get_or_create_console(db: Session, settings: Settings) -> ConsoleConfig:
         db.commit()
         db.refresh(console)
     return console
+
+
+def get_or_create_server_settings(db: Session) -> ServerSettings:
+    row = db.get(ServerSettings, 1)
+    if not row:
+        row = ServerSettings(id=1)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row
+
+
+def resolve_tailscale_config(db: Session, settings: Settings) -> EffectiveTailscaleConfig:
+    """DB values override .env when non-empty / explicitly set."""
+    row = get_or_create_server_settings(db)
+    api_key = (row.tailscale_api_key or "").strip() or settings.tailscale_api_key
+    tailnet = (row.tailscale_tailnet or "").strip() or settings.tailscale_tailnet
+    tag = (row.tailscale_tag or "").strip() or settings.tailscale_tag
+    if row.tailscale_mock is None:
+        mock = bool(settings.tailscale_mock)
+    else:
+        mock = bool(row.tailscale_mock)
+    public_base_url = (row.public_base_url or "").strip() or settings.public_base_url
+    return EffectiveTailscaleConfig(
+        api_key=api_key,
+        tailnet=tailnet or "-",
+        tag=tag or "tag:chiaki-session",
+        mock=mock,
+        public_base_url=public_base_url,
+    )
 
 
 def register_device(db: Session, label: str = "") -> tuple[Device, str]:

@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QKeySequence>
 #include <QCoreApplication>
+#include <QDebug>
 
 #include <chiaki/config.h>
 
@@ -813,33 +814,96 @@ void Settings::SetSessionServerUrl(const QString &url)
 	settings.setValue("settings/session_server_url", url.trimmed());
 }
 
+bool Settings::IsManagedSessionMode() const
+{
+	return !GetSessionServerUrl().isEmpty();
+}
+
+void Settings::ClearSessionIdentity()
+{
+	settings.remove("settings/session_device_id");
+	settings.remove("settings/session_device_token");
+	settings.remove("settings/session_system_username");
+}
+
+void Settings::ClearRegisteredHosts()
+{
+	registered_hosts.clear();
+	nickname_registered_hosts.clear();
+	SaveRegisteredHosts();
+	emit RegisteredHostsUpdated();
+}
+
+void Settings::EnforceManagedSessionNoPersist()
+{
+	if(!IsManagedSessionMode())
+		return;
+	ClearSessionIdentity();
+	ClearRegisteredHosts();
+	SetAutoConnectHost(QByteArray());
+	// Drop manual hosts that were linked to a registration (could re-attach keys later).
+	QList<int> remove_ids;
+	for(auto it = manual_hosts.constBegin(); it != manual_hosts.constEnd(); ++it)
+	{
+		if(it.value().GetRegistered())
+			remove_ids.append(it.key());
+	}
+	for(int id : remove_ids)
+		manual_hosts.remove(id);
+	if(!remove_ids.isEmpty())
+		SaveManualHosts();
+	settings.sync();
+}
+
 QString Settings::GetSessionDeviceId() const
 {
+	// Managed mode: never treat on-disk device id as authoritative.
+	if(IsManagedSessionMode())
+		return QString();
 	return settings.value("settings/session_device_id").toString();
 }
 
 void Settings::SetSessionDeviceId(const QString &id)
 {
+	if(IsManagedSessionMode())
+	{
+		settings.remove("settings/session_device_id");
+		return;
+	}
 	settings.setValue("settings/session_device_id", id);
 }
 
 QString Settings::GetSessionDeviceToken() const
 {
+	if(IsManagedSessionMode())
+		return QString();
 	return settings.value("settings/session_device_token").toString();
 }
 
 void Settings::SetSessionDeviceToken(const QString &token)
 {
+	if(IsManagedSessionMode())
+	{
+		settings.remove("settings/session_device_token");
+		return;
+	}
 	settings.setValue("settings/session_device_token", token);
 }
 
 QString Settings::GetSessionSystemUsername() const
 {
+	if(IsManagedSessionMode())
+		return QString();
 	return settings.value("settings/session_system_username").toString();
 }
 
 void Settings::SetSessionSystemUsername(const QString &username)
 {
+	if(IsManagedSessionMode())
+	{
+		settings.remove("settings/session_system_username");
+		return;
+	}
 	settings.setValue("settings/session_system_username", username);
 }
 
@@ -2233,6 +2297,11 @@ void Settings::SaveRegisteredHosts(QSettings *qsettings)
 
 void Settings::AddRegisteredHost(const RegisteredHost &host)
 {
+	if(IsManagedSessionMode())
+	{
+		qWarning("Managed session mode: refusing to persist registered PS5 host (regist/morning keys stay off disk).");
+		return;
+	}
 	registered_hosts[host.GetServerMAC()] = host;
 	nickname_registered_hosts[host.GetServerNickname()] = host;
 	SaveRegisteredHosts();
@@ -2333,6 +2402,11 @@ void Settings::SaveManualHosts(QSettings *qsettings)
 
 int Settings::SetManualHost(const ManualHost &host)
 {
+	if(IsManagedSessionMode() && host.GetRegistered())
+	{
+		qWarning("Managed session mode: refusing to persist manual host linked to PS5 registration.");
+		return host.GetID();
+	}
 	int id = host.GetID();
 	if(id < 0)
 		id = manual_hosts_id_next++;

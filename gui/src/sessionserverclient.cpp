@@ -26,9 +26,12 @@ SessionServerClient::SessionServerClient(Settings *settings, QObject *parent)
 	base_url_ = settings_->GetSessionServerUrl();
 	while(base_url_.endsWith('/'))
 		base_url_.chop(1);
-	device_id_ = settings_->GetSessionDeviceId();
-	device_token_ = settings_->GetSessionDeviceToken();
-	system_username_ = settings_->GetSessionSystemUsername();
+	// Device identity + PS5 secrets stay in process memory only (never Chiaki.conf).
+	if(settings_->IsManagedSessionMode())
+		settings_->EnforceManagedSessionNoPersist();
+	device_id_.clear();
+	device_token_.clear();
+	system_username_.clear();
 
 	busy_poll_timer_->setInterval(5000);
 	connect(busy_poll_timer_, &QTimer::timeout, this, &SessionServerClient::onPollBusy);
@@ -73,10 +76,14 @@ void SessionServerClient::start()
 		emit fatalError(tr("Session server"), tr("No session server URL configured."));
 		return;
 	}
-	// Install/start Tailscale immediately on managed launch (before server contact),
-	// so customers don't wait until after lease grant / fail if the server is down.
-	setState(QStringLiteral("tailscale"), tr("Checking Tailscale..."));
+	// Drop any previous Tailscale identity — stay disconnected until this lease is granted.
+	setState(QStringLiteral("tailscale"), tr("Disconnecting previous Tailscale session..."));
 	QString ts_err;
+	tailscale_->logout(&ts_err);
+	tailscale_joined_ = false;
+
+	// Install/start Tailscale service (not logged in) so grant → up is fast.
+	setState(QStringLiteral("tailscale"), tr("Checking Tailscale..."));
 	if(!tailscale_->ensureReady(&ts_err))
 	{
 		setState(QStringLiteral("error"), ts_err);
@@ -118,9 +125,14 @@ void SessionServerClient::cleanupLease(bool notify_server)
 		postJson(QStringLiteral("/v1/sessions/%1/end").arg(lease_id_), QByteArrayLiteral("{}"), Pending::End, true);
 	}
 
+	// Always disconnect Tailscale when the lease ends or Chiaki quits — stay offline
+	// until the next successful lease grant calls `up` again.
 	QString ts_err;
+	setState(QStringLiteral("tailscale"), tr("Disconnecting Tailscale..."));
 	tailscale_->logout(&ts_err);
+	tailscale_joined_ = false;
 
+	auth_key_.fill(QChar('0'));
 	auth_key_.clear();
 	ps5_host_.clear();
 	regist_key_.fill('\0');
@@ -212,10 +224,7 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 			}
 			if(status == 401 || status == 403)
 			{
-				// Token invalid/revoked — clear and re-register once
-				settings_->SetSessionDeviceId(QString());
-				settings_->SetSessionDeviceToken(QString());
-				settings_->SetSessionSystemUsername(QString());
+				// Token invalid/revoked — clear memory and re-register once
 				device_id_.clear();
 				device_token_.clear();
 				system_username_.clear();
@@ -272,10 +281,7 @@ void SessionServerClient::handleRegister(const QJsonObject &obj)
 	device_id_ = obj.value(QStringLiteral("device_id")).toString();
 	device_token_ = obj.value(QStringLiteral("token")).toString();
 	system_username_ = obj.value(QStringLiteral("system_username")).toString();
-	settings_->SetSessionDeviceId(device_id_);
-	settings_->SetSessionDeviceToken(device_token_);
-	settings_->SetSessionSystemUsername(system_username_);
-	settings_->Sync();
+	// Intentionally not written to Settings / Chiaki.conf.
 	emit systemUsernameChanged();
 	requestSession();
 }
@@ -339,6 +345,7 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 				: ts_err);
 		return;
 	}
+	tailscale_joined_ = true;
 
 	// Drop auth key from memory after successful up
 	auth_key_.fill(QChar('0'));

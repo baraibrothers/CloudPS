@@ -6,12 +6,16 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.models import Device
-from app.services import AuthError, authenticate_device
+from app.services import AuthError, authenticate_device, resolve_tailscale_config
 from app.tailscale import TailscaleClient
 
 
-def get_tailscale(settings: Settings = Depends(get_settings)) -> TailscaleClient:
-    return TailscaleClient(settings)
+def get_tailscale(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> TailscaleClient:
+    effective = resolve_tailscale_config(db, settings)
+    return TailscaleClient(settings, effective=effective)
 
 
 def get_device_token(

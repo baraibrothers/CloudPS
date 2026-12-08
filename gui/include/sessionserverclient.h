@@ -113,6 +113,8 @@ private:
 	ChiakiTarget target_ = CHIAKI_TARGET_PS5_1;
 	QString nickname_;
 	QSet<int> reminder_minutes_sent_;
+	/** True after a successful `tailscale up` with a lease auth key. */
+	bool tailscale_joined_ = false;
 };
 
 #endif // CHIAKI_SESSIONSERVERCLIENT_H

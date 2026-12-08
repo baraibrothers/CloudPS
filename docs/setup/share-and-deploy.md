@@ -48,15 +48,12 @@ scripts\push-chiaki-stack.bat -PrepareWheels -BuildClient
 ```
 
 ```powershell
-# optional: refresh offline pip wheels for Docker builds without DNS
-.\scripts\prepare-session-server-wheels.ps1
+# package client + push (SSH key) — Docker builds install from PyPI online
+.\scripts\push-chiaki-stack.ps1 -BuildClient
 
-# package client + push (SSH key)
-.\scripts\push-chiaki-stack.ps1 -PrepareWheels -BuildClient
-
-# or password for this shell only:
+# or password once for this shell only:
 $env:CHROMEBOX_SSH_PASS = '***'
-.\scripts\push-chiaki-stack.ps1 -PrepareWheels -BuildClient
+.\scripts\push-chiaki-stack.ps1 -BuildClient
 Remove-Item Env:CHROMEBOX_SSH_PASS
 ```
 

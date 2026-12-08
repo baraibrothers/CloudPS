@@ -6,17 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Prefer offline wheels when present (Chromebox Docker DNS can fail).
 COPY requirements.txt .
-COPY wheels/ ./wheels/
-
 RUN useradd --create-home --uid 10001 appuser || true \
-    && if ls wheels/*.whl >/dev/null 2>&1; then \
-         pip install --no-index --find-links=./wheels -r requirements.txt; \
-       else \
-         pip install -r requirements.txt; \
-       fi \
-    && rm -rf ./wheels
+    && pip install -r requirements.txt
 
 COPY app ./app
 

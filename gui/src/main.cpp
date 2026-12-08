@@ -224,6 +224,8 @@ int real_main(int argc, char *argv[])
 	{
 		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
 		active_settings->SetSessionServerUrl(parser.value(session_server_option));
+		// URL may be stored; wipe any PS5/session secrets that must never live on the client.
+		active_settings->EnforceManagedSessionNoPersist();
 		active_settings->Sync();
 	}
 

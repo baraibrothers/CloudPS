@@ -17,7 +17,7 @@ pytest
 ## Docker / Portainer
 
 ```bash
-cp .env.example .env   # set ADMIN_PASSWORD, TAILSCALE_API_KEY, TAILSCALE_TAILNET
+cp .env.example .env   # set ADMIN_PASSWORD (Tailscale API key can also be set in the admin UI)
 docker compose up -d --build
 curl http://127.0.0.1:8080/health
 ```

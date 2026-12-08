@@ -80,6 +80,37 @@
       </form>
     </section>
 
+    <section class="card">
+      <h2>Tailscale (for Chiaki clients)</h2>
+      <p class="muted">
+        Paste a Tailscale <strong>API access token</strong> here. The server mints a one-time auth key per lease;
+        Chiaki never stores it. Status:
+        {% if ts.status == 'configured' %}<span class="pill ok">configured</span>
+        {% elif ts.status == 'mock' %}<span class="pill">mock</span>
+        {% else %}<span class="pill busy">missing</span>{% endif %}
+        · source {{ ts.source }}
+      </p>
+      <form method="post" action="/tailscale">
+        <label>API access token (tskey-api-…)</label>
+        <input name="tailscale_api_key" type="password" autocomplete="off"
+               placeholder="{% if ts.has_api_key %}•••• saved — leave blank to keep{% else %}required for real Tailscale{% endif %}"/>
+        <label>Tailnet</label>
+        <input name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}" placeholder="-"/>
+        <label>Device tag</label>
+        <input name="tailscale_tag" value="{{ ts.tailscale_tag }}" placeholder="tag:chiaki-session"/>
+        <label>Mode</label>
+        <select name="tailscale_mock_mode">
+          <option value="inherit" {% if ts_mock_mode == 'inherit' %}selected{% endif %}>Inherit from .env</option>
+          <option value="real" {% if ts_mock_mode == 'real' %}selected{% endif %}>Real Tailscale (use API key)</option>
+          <option value="mock" {% if ts_mock_mode == 'mock' %}selected{% endif %}>Mock (dev / no API calls)</option>
+        </select>
+        <label>Public base URL (Chiaki --session-server)</label>
+        <input name="public_base_url" value="{{ ts.public_base_url }}"
+               placeholder="http://192.168.1.7:18080 or https://sessions.example.com"/>
+        <button type="submit">Save Tailscale</button>
+      </form>
+    </section>
+
     <section class="card wide">
       <h2>Devices</h2>
       <table>

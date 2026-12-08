@@ -18,6 +18,8 @@ from app.schemas import (
     DeviceInfo,
     ExtendRequest,
     LeaseOut,
+    TailscaleSettingsIn,
+    TailscaleSettingsOut,
 )
 from app.capture import CaptureError, capture_bundle, capture_health
 from app.services import (
@@ -27,9 +29,59 @@ from app.services import (
     end_lease,
     extend_lease,
     get_or_create_console,
+    get_or_create_server_settings,
+    resolve_tailscale_config,
     seconds_remaining,
 )
 from app.tailscale import TailscaleClient
+
+
+def _tailscale_settings_out(db: Session, settings: Settings) -> TailscaleSettingsOut:
+    row = get_or_create_server_settings(db)
+    effective = resolve_tailscale_config(db, settings)
+    db_has_key = bool((row.tailscale_api_key or "").strip())
+    env_has_key = bool((settings.tailscale_api_key or "").strip())
+    if db_has_key and (row.tailscale_tailnet or row.tailscale_tag or row.public_base_url or row.tailscale_mock is not None):
+        source = "database"
+    elif db_has_key or row.tailscale_tailnet or row.tailscale_tag or row.public_base_url or row.tailscale_mock is not None:
+        source = "mixed"
+    else:
+        source = "env"
+    if effective.mock:
+        status = "mock"
+    elif effective.api_key:
+        status = "configured"
+    else:
+        status = "missing"
+    return TailscaleSettingsOut(
+        has_api_key=bool(effective.api_key),
+        tailscale_tailnet=effective.tailnet,
+        tailscale_tag=effective.tag,
+        tailscale_mock=effective.mock,
+        public_base_url=effective.public_base_url,
+        source=source,
+        status=status,
+        updated_at=row.updated_at,
+    )
+
+
+def _apply_tailscale_settings(db: Session, settings: Settings, body: TailscaleSettingsIn) -> TailscaleSettingsOut:
+    row = get_or_create_server_settings(db)
+    if body.tailscale_api_key.strip():
+        row.tailscale_api_key = body.tailscale_api_key.strip()
+    if body.tailscale_tailnet.strip():
+        row.tailscale_tailnet = body.tailscale_tailnet.strip()
+    if body.tailscale_tag.strip():
+        row.tailscale_tag = body.tailscale_tag.strip()
+    if body.tailscale_mock is not None:
+        row.tailscale_mock = body.tailscale_mock
+    if body.public_base_url.strip():
+        row.public_base_url = body.public_base_url.strip()
+    db.commit()
+    db.refresh(row)
+    audit(db, "tailscale_settings_updated", f"status={_tailscale_settings_out(db, settings).status}", actor="admin")
+    db.commit()
+    return _tailscale_settings_out(db, settings)
 
 router = APIRouter(tags=["admin"])
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent / "templates"))
@@ -107,6 +159,20 @@ def put_console(
         has_rp_key=bool(console.rp_key),
         updated_at=console.updated_at,
     )
+
+
+@router.get("/v1/admin/tailscale", response_model=TailscaleSettingsOut, dependencies=[Depends(require_admin)])
+def get_tailscale_settings(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    return _tailscale_settings_out(db, settings)
+
+
+@router.put("/v1/admin/tailscale", response_model=TailscaleSettingsOut, dependencies=[Depends(require_admin)])
+def put_tailscale_settings(
+    body: TailscaleSettingsIn,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return _apply_tailscale_settings(db, settings, body)
 
 
 @router.get("/v1/admin/capture/health", dependencies=[Depends(require_admin)])
@@ -259,6 +325,14 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
     if not request.session.get("admin"):
         return templates.TemplateResponse("login.html", {"request": request, "error": None})
     console = get_or_create_console(db, settings)
+    ts_settings = _tailscale_settings_out(db, settings)
+    ss_row = get_or_create_server_settings(db)
+    if ss_row.tailscale_mock is True:
+        mock_mode = "mock"
+    elif ss_row.tailscale_mock is False:
+        mock_mode = "real"
+    else:
+        mock_mode = "inherit"
     lease = active_lease(db)
     lease_view = _lease_out(db, lease) if lease else None
     devices = db.scalars(select(Device).order_by(Device.created_at.desc()).limit(20)).all()
@@ -268,6 +342,8 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
         {
             "request": request,
             "console": console,
+            "ts": ts_settings,
+            "ts_mock_mode": mock_mode,
             "lease": lease_view,
             "devices": devices,
             "audits": audits,
@@ -316,6 +392,40 @@ async def admin_console_form(
         console.rp_key = rp_key
     console.pin = pin
     console.default_lease_minutes = default_lease_minutes
+    db.commit()
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/tailscale", dependencies=[Depends(require_admin)])
+async def admin_tailscale_form(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    tailscale_api_key: str = Form(""),
+    tailscale_tailnet: str = Form(""),
+    tailscale_tag: str = Form(""),
+    public_base_url: str = Form(""),
+    tailscale_mock_mode: str = Form("inherit"),
+):
+    """tailscale_mock_mode: inherit | real | mock"""
+    row = get_or_create_server_settings(db)
+    if tailscale_api_key.strip():
+        row.tailscale_api_key = tailscale_api_key.strip()
+    if tailscale_tailnet.strip():
+        row.tailscale_tailnet = tailscale_tailnet.strip()
+    if tailscale_tag.strip():
+        row.tailscale_tag = tailscale_tag.strip()
+    if public_base_url.strip():
+        row.public_base_url = public_base_url.strip()
+    mode = (tailscale_mock_mode or "inherit").strip().lower()
+    if mode == "real":
+        row.tailscale_mock = False
+    elif mode == "mock":
+        row.tailscale_mock = True
+    else:
+        row.tailscale_mock = None
+    db.commit()
+    audit(db, "tailscale_settings_updated", f"mode={mode}", actor="admin")
     db.commit()
     return RedirectResponse(url="/", status_code=303)
 

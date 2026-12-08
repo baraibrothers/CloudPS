@@ -150,3 +150,64 @@ def test_sweeper_expires_lease(db: Session):
 
 def test_seconds_remaining_nonnegative():
     assert seconds_remaining(utcnow() - timedelta(seconds=5)) == 0
+
+
+def test_admin_tailscale_settings_api(client: TestClient):
+    assert client.get("/v1/admin/tailscale").status_code == 401
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+
+    before = client.get("/v1/admin/tailscale").json()
+    assert before["status"] == "mock"
+    assert before["has_api_key"] is False
+    assert "api_key" not in before
+    assert "tailscale_api_key" not in before
+
+    put = client.put(
+        "/v1/admin/tailscale",
+        json={
+            "tailscale_api_key": "tskey-api-test-secret",
+            "tailscale_tailnet": "example.com",
+            "tailscale_tag": "tag:chiaki-session",
+            "tailscale_mock": False,
+            "public_base_url": "https://sessions.example.com",
+        },
+    )
+    assert put.status_code == 200
+    body = put.json()
+    assert body["has_api_key"] is True
+    assert body["tailscale_tailnet"] == "example.com"
+    assert body["public_base_url"] == "https://sessions.example.com"
+    assert body["status"] == "configured"
+    assert body["source"] in ("database", "mixed")
+    assert "tskey-api-test-secret" not in str(body)
+
+    # Blank key keeps previous
+    keep = client.put(
+        "/v1/admin/tailscale",
+        json={"tailscale_api_key": "", "tailscale_tailnet": "example.com", "tailscale_mock": False},
+    )
+    assert keep.status_code == 200
+    assert keep.json()["has_api_key"] is True
+
+
+def test_admin_tailscale_form_html(client: TestClient):
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    page = client.get("/")
+    assert page.status_code == 200
+    assert b"Tailscale (for Chiaki clients)" in page.content
+    saved = client.post(
+        "/tailscale",
+        data={
+            "tailscale_api_key": "tskey-api-from-form",
+            "tailscale_tailnet": "form.net",
+            "tailscale_tag": "tag:chiaki-session",
+            "public_base_url": "http://192.168.1.7:18080",
+            "tailscale_mock_mode": "mock",
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    ts = client.get("/v1/admin/tailscale").json()
+    assert ts["has_api_key"] is True
+    assert ts["tailscale_tailnet"] == "form.net"
+    assert ts["status"] == "mock"

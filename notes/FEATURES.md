@@ -2,6 +2,30 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-08 — Disconnect Tailscale when lease ends or Chiaki quits
+
+- **What**: `cleanupLease` always runs Tailscale `logout` + `down`. App `aboutToQuit` forces lease end + disconnect. New `start()` clears any previous Tailscale identity before requesting a lease; join only happens after grant.
+- **Why**: Customers must not stay on the tailnet after time is up or after closing Chiaki.
+- **Paths**: `gui/src/sessionserverclient.cpp`, `gui/src/tailscalecontroller.cpp`, `gui/src/qmlbackend.cpp`.
+
+## 2026-12-08 — Admin UI Tailscale API settings
+
+- **What**: Dashboard card stores Tailscale API token / tailnet / tag / mock / public base URL in `server_settings` (DB overrides `.env`). JSON `GET|PUT /v1/admin/tailscale` never returns the raw key. Server still mints ephemeral auth keys per lease for Chiaki.
+- **Why**: Operators can configure Tailscale from the web UI without editing Chromebox `.env` for every change; ready for public domain `PUBLIC_BASE_URL`.
+- **Paths**: `session-server/app/models.py` (`ServerSettings`), `services.resolve_tailscale_config`, `routers/admin.py`, `templates/dashboard.html`.
+
+## 2026-12-08 — Managed Chiaki: no on-disk session/PS5 secrets
+
+- **What**: With `--session-server`, client wipes registered hosts / device tokens on start; refuses `AddRegisteredHost` / regist UI / console PIN save; device token kept in RAM only; secrets scrubbed on teardown and PC sleep (no offline resume with cached keys).
+- **Why**: Customer PCs must never retain PS5 regist/morning/PIN or lease auth.
+- **Paths**: `gui/src/settings.cpp`, `sessionserverclient.cpp`, `qmlbackend.cpp`, `main.cpp`; docs `managed-session.md`.
+
+## 2026-12-08 — Online PyPI builds for chiaki-ps5 + one SSH password
+
+- **What**: Dockerfiles use plain `pip install` (online). Compose `build.network: host` for session-server and ps5-capture. Push configures Docker DNS `8.8.8.8`/`1.1.1.1` on Chromebox when missing. Password asked once via paramiko.
+- **Why**: Prefer live PyPI on the same `chiaki-ps5` stack; prior capture build failed on Docker DNS, not missing packages.
+- **Paths**: `auto_capture/Dockerfile`, `session-server/Dockerfile`, `chiaki-stack/docker-compose.yml`, `scripts/push-chiaki-stack.ps1` / `.py`.
+
 ## 2026-12-08 — Auto install/start Tailscale on managed Chiaki launch
 
 - **What**: `Chiaki-PS5.bat` runs `ensure-tailscale.ps1` first (winget/MSI + UAC). Chiaki managed `start()` also calls `ensureReady()` before contacting the session server, then joins with the server auth key on grant.

@@ -1,14 +1,13 @@
 ﻿<#
 .SYNOPSIS
-  Push the chiaki-ps5 Portainer stack to the Chromebox (session-server + client-dist).
+  Push the chiaki-ps5 Portainer stack to the Chromebox (session-server + client-dist + ps5-capture).
 
 .DESCRIPTION
   Keeps every container for this job under one compose project / Portainer stack: chiaki-ps5.
   Syncs sources to /opt/chiaki-ps5 and runs: docker compose -p chiaki-ps5 up -d --build
 
-  Prefer SSH keys. For password auth on Windows use:
-    $env:CHROMEBOX_SSH_PASS = '***'
-    python .\scripts\push-chiaki-stack.py
+  Builds install Python deps from PyPI online (compose build.network: host + Docker DNS).
+  Password auth: prompts ONCE (or use $env:CHROMEBOX_SSH_PASS) and pushes via Python/paramiko.
 #>
 [CmdletBinding()]
 param(
@@ -16,7 +15,6 @@ param(
     [string]$User = "root",
     [string]$RemoteDir = "/opt/chiaki-ps5",
     [string]$StackName = "chiaki-ps5",
-    [switch]$PrepareWheels,
     [switch]$BuildClient,
     [switch]$UsePython,
     [switch]$DryRun
@@ -25,31 +23,76 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
-if ($PrepareWheels) {
-    & (Join-Path $PSScriptRoot "prepare-session-server-wheels.ps1")
-}
 if ($BuildClient) {
     & (Join-Path $PSScriptRoot "build-chiaki-share.ps1")
 }
 
-# Windows password path → Python helper (paramiko)
-if ($UsePython -or $env:CHROMEBOX_SSH_PASS) {
+function Test-SshKeyAuth {
+    # ssh writes "Permission denied" to stderr; with $ErrorActionPreference=Stop that
+    # becomes a terminating NativeCommandError — swallow it and treat as "no key".
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $null = & ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new `
+            -o PreferredAuthentications=publickey -o PubkeyAuthentication=yes `
+            "${User}@${HostName}" "echo ok" 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+# Prefer password-once Python push when no key auth / when password already set
+$usePy = [bool]$UsePython
+if ($env:CHROMEBOX_SSH_PASS) {
+    $usePy = $true
+} elseif (-not (Test-SshKeyAuth)) {
+    Write-Host "SSH key auth not available for ${User}@${HostName}."
+    Write-Host "Enter Chromebox password once (not stored in git):"
+    $secure = Read-Host -AsSecureString "Password"
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        $env:CHROMEBOX_SSH_PASS = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    if (-not $env:CHROMEBOX_SSH_PASS) { throw "Password required for push" }
+    $usePy = $true
+}
+
+if ($usePy) {
     if ($DryRun) {
         Write-Host "[dry-run] python scripts/push-chiaki-stack.py"
         exit 0
+    }
+    if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+        throw "python not found (needed for single-password SSH push via paramiko)"
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    python -c "import paramiko" 2>$null
+    $paramikoOk = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prev
+    if (-not $paramikoOk) {
+        Write-Host "Installing paramiko..."
+        python -m pip install --user paramiko
     }
     $env:CHROMEBOX_HOST = $HostName
     $env:CHROMEBOX_REMOTE_DIR = $RemoteDir
     $env:CHIAKI_STACK_NAME = $StackName
     & python (Join-Path $PSScriptRoot "push-chiaki-stack.py")
-    exit $LASTEXITCODE
+    $code = $LASTEXITCODE
+    Remove-Item Env:CHROMEBOX_SSH_PASS -ErrorAction SilentlyContinue
+    exit $code
 }
 
 $StackLocal = Join-Path $RepoRoot "chiaki-stack"
 $ServerLocal = Join-Path $RepoRoot "session-server"
 $CaptureLocal = Join-Path $RepoRoot "auto_capture"
 $Target = "{0}@{1}" -f $User, $HostName
-Write-Host ("Stack push → {0}:{1} (project {2})" -f $Target, $RemoteDir, $StackName)
+Write-Host ("Stack push (SSH key) → {0}:{1} (project {2})" -f $Target, $RemoteDir, $StackName)
 
 function Invoke-Remote([string]$Command) {
     if ($DryRun) { Write-Host "[dry-run] ssh $Target $Command"; return }
@@ -73,19 +116,40 @@ set -e
 STACK='$RemoteDir'
 NAME='$StackName'
 STAGING='$Staging'
+# Docker build DNS: use public resolvers so pip can reach PyPI
+mkdir -p /etc/docker
+if [ ! -f /etc/docker/daemon.json ]; then
+  printf '%s\n' '{"dns":["8.8.8.8","1.1.1.1"]}' > /etc/docker/daemon.json
+  systemctl restart docker || service docker restart || true
+  sleep 2
+elif ! grep -q '"dns"' /etc/docker/daemon.json 2>/dev/null; then
+  python3 - <<'PY'
+import json
+from pathlib import Path
+p = Path("/etc/docker/daemon.json")
+data = json.loads(p.read_text() or "{}")
+data["dns"] = ["8.8.8.8", "1.1.1.1"]
+p.write_text(json.dumps(data, indent=2) + "\n")
+print("updated docker dns")
+PY
+  systemctl restart docker || service docker restart || true
+  sleep 2
+fi
 if [ -f "`$STACK/.env" ]; then cp "`$STACK/.env" /tmp/chiaki-ps5.env.bak; fi
 rsync -a --delete --exclude '.env' "`$STAGING/chiaki-stack/" "`$STACK/"
 mkdir -p "`$STACK/session-server"
-rsync -a --delete --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' "`$STAGING/session-server/" "`$STACK/session-server/"
+rsync -a --delete --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'wheels' "`$STAGING/session-server/" "`$STACK/session-server/"
 mkdir -p "`$STACK/auto_capture"
 if [ -d "`$STAGING/auto_capture" ]; then
-  rsync -a --delete --exclude '__pycache__' --exclude '.venv' "`$STAGING/auto_capture/" "`$STACK/auto_capture/"
+  rsync -a --delete --exclude '__pycache__' --exclude '.venv' --exclude 'wheels' "`$STAGING/auto_capture/" "`$STACK/auto_capture/"
 fi
 if [ -f /tmp/chiaki-ps5.env.bak ]; then mv /tmp/chiaki-ps5.env.bak "`$STACK/.env"; fi
 if [ ! -f "`$STACK/.env" ] && [ -f "`$STACK/.env.example" ]; then cp "`$STACK/.env.example" "`$STACK/.env"; fi
 if [ ! -f "`$STACK/.env" ] && [ -f /opt/chiaki-session-server/.env ]; then cp /opt/chiaki-session-server/.env "`$STACK/.env"; fi
 mkdir -p "`$STACK/client-files"
 if [ -d /opt/chiaki-session-server ]; then (cd /opt/chiaki-session-server && docker compose down 2>/dev/null || true); fi
+docker compose -p "`$NAME" down --remove-orphans 2>/dev/null || true
+for c in chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do docker rm -f "`$c" 2>/dev/null || true; done
 cd "`$STACK"
 docker compose -p "`$NAME" up -d --build
 docker compose -p "`$NAME" ps
@@ -104,6 +168,10 @@ if ($DryRun) {
     try {
         $null = Invoke-WebRequest "http://${HostName}:18081/" -UseBasicParsing -TimeoutSec 15
         Write-Host "client-dist: http://${HostName}:18081/"
+    } catch { Write-Warning $_ }
+    try {
+        $c = Invoke-RestMethod "http://${HostName}:18082/health" -TimeoutSec 15
+        Write-Host ("ps5-capture: " + ($c | ConvertTo-Json -Compress))
     } catch { Write-Warning $_ }
 }
 

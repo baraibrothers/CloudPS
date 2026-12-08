@@ -17,7 +17,7 @@ From repo root on Windows:
 
 ```bat
 scripts\build-chiaki-share.bat
-scripts\push-chiaki-stack.bat -PrepareWheels -BuildClient
+scripts\push-chiaki-stack.bat -BuildClient
 ```
 
 ```powershell
@@ -25,11 +25,11 @@ scripts\push-chiaki-stack.bat -PrepareWheels -BuildClient
 .\scripts\build-chiaki-share.ps1
 
 # 2) Push whole stack to Chromebox (same Portainer stack every time)
-.\scripts\push-chiaki-stack.ps1 -PrepareWheels -BuildClient
+.\scripts\push-chiaki-stack.ps1 -BuildClient
 
-# Password auth (env only — never commit):
+# Password auth (env only — never commit); prompts once if unset:
 $env:CHROMEBOX_SSH_PASS = '***'
-.\scripts\push-chiaki-stack.ps1 -PrepareWheels
+.\scripts\push-chiaki-stack.ps1
 Remove-Item Env:CHROMEBOX_SSH_PASS
 ```
 

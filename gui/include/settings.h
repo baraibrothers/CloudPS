@@ -396,7 +396,17 @@ class Settings : public QObject
 		/** Managed session-server base URL (e.g. http://192.168.1.7:8080). Empty disables managed mode. */
 		QString GetSessionServerUrl() const;
 		void SetSessionServerUrl(const QString &url);
-		/** Device identity only — never PS5 secrets. */
+		/** True when a session-server URL is set — Chiaki must not persist PS5/session secrets. */
+		bool IsManagedSessionMode() const;
+		/**
+		 * Wipe anything that could retain PS5 or session-server auth on disk:
+		 * device token/id, registered hosts (regist/morning keys), auto-connect MAC.
+		 * Keeps the session-server URL only.
+		 */
+		void EnforceManagedSessionNoPersist();
+		void ClearSessionIdentity();
+		void ClearRegisteredHosts();
+		/** Device identity (legacy getters; managed mode keeps these empty on disk). */
 		QString GetSessionDeviceId() const;
 		void SetSessionDeviceId(const QString &id);
 		QString GetSessionDeviceToken() const;

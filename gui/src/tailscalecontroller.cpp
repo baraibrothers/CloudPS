@@ -387,8 +387,16 @@ bool TailscaleController::logout(QString *error_out)
 {
 	if(!isAvailable())
 		return true;
+	emit statusMessage(tr("Disconnecting Tailscale (lease ended / app quit)..."));
 	QString unused;
-	if(run({QStringLiteral("logout")}, &unused, error_out, 60000))
+	QString logout_err;
+	// Always logout then down so the node leaves the tailnet until the next lease grant.
+	const bool logged_out = run({QStringLiteral("logout")}, &unused, &logout_err, 60000);
+	QString down_err;
+	const bool downed = run({QStringLiteral("down")}, &unused, &down_err, 30000);
+	if(logged_out || downed)
 		return true;
-	return run({QStringLiteral("down")}, &unused, error_out, 30000);
+	if(error_out)
+		*error_out = down_err.isEmpty() ? logout_err : down_err;
+	return false;
 }

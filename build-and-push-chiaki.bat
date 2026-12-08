@@ -16,7 +16,7 @@ echo.
 echo === 2/2 Push chiaki-ps5 stack to Chromebox ===
 rem Uncomment next line if using password auth (do not commit the password):
 rem set CHROMEBOX_SSH_PASS=your-password-here
-call "%~dp0scripts\push-chiaki-stack.bat" -PrepareWheels
+call "%~dp0scripts\push-chiaki-stack.bat"
 set ERR=%ERRORLEVEL%
 set CHIAKI_NO_PAUSE=
 echo.
