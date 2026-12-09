@@ -92,6 +92,8 @@ def init_db() -> None:
                 lease_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(leases)"))}
                 if "console_id" not in lease_cols:
                     conn.execute(text("ALTER TABLE leases ADD COLUMN console_id INTEGER"))
+                if "remaining_seconds" not in lease_cols:
+                    conn.execute(text("ALTER TABLE leases ADD COLUMN remaining_seconds INTEGER DEFAULT 0"))
             dev_exists = conn.execute(
                 text("SELECT name FROM sqlite_master WHERE type='table' AND name='devices'")
             ).fetchone()

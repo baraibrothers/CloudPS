@@ -101,6 +101,8 @@ class Lease(Base):
     status: Mapped[LeaseStatus] = mapped_column(Enum(LeaseStatus), default=LeaseStatus.active)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Banked remaining time while status=paused (timer stops on disconnect).
+    remaining_seconds: Mapped[int] = mapped_column(Integer, default=0)
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     assigned_hostname: Mapped[str] = mapped_column(String(128), default="")
     tailscale_auth_key_id: Mapped[str] = mapped_column(String(128), default="")
