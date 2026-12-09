@@ -86,6 +86,20 @@ def test_register_same_machine_id_keeps_username(client: TestClient):
     assert other_pc["system_username"] != first["system_username"]
 
 
+def test_register_same_label_rebinds_when_fingerprint_shifts(client: TestClient):
+    first = client.post(
+        "/v1/devices/register",
+        json={"label": "GAMING-PC", "machine_id": "fingerprint-v1"},
+    ).json()
+    # Same hostname, new MAC hash (adapter set changed) → keep username/device
+    second = client.post(
+        "/v1/devices/register",
+        json={"label": "GAMING-PC", "machine_id": "fingerprint-v2-shifted"},
+    ).json()
+    assert first["system_username"] == second["system_username"]
+    assert first["device_id"] == second["device_id"]
+
+
 def test_pending_approve_and_busy(client: TestClient, registered_device: dict):
     token_a = registered_device["token"]
     device_b = client.post("/v1/devices/register", json={"label": "b"}).json()
@@ -185,8 +199,8 @@ def test_end_session(client: TestClient, registered_device: dict):
     assert client.get("/v1/sessions/status").json()["busy"] is False
 
 
-def test_pause_banks_time_and_resume_on_request(client: TestClient, registered_device: dict, db: Session):
-    """Disconnect pauses the timer; reconnect resumes remaining allocation without re-Accept."""
+def test_pause_banks_time_and_rerequest_needs_admin(client: TestClient, registered_device: dict, db: Session):
+    """Disconnect banks time; reconnect re-queues pending for admin Accept with banked rem."""
     token = registered_device["token"]
     granted = _request_and_approve(client, token, minutes=30)
     lease_id = granted["lease_id"]
@@ -215,10 +229,27 @@ def test_pause_banks_time_and_resume_on_request(client: TestClient, registered_d
     assert set_rem.json()["status"] == "paused"
     assert 11 * 60 <= set_rem.json()["seconds_remaining"] <= 12 * 60
 
-    # Reconnect resumes automatically
-    resumed = client.post("/v1/sessions/request", headers=_auth(token))
-    assert resumed.status_code == 200, resumed.text
-    assert resumed.json()["lease_id"] == lease_id
+    # Reconnect does NOT auto-grant — waits for admin Accept again
+    rereq = client.post("/v1/sessions/request", headers=_auth(token))
+    assert rereq.status_code == 202, rereq.text
+    pending = rereq.json()
+    assert pending["lease_id"] == lease_id
+    assert pending["resume"] is True
+    assert 11 * 60 <= pending["seconds_remaining"] <= 12 * 60
+    db.refresh(lease)
+    assert lease.status == LeaseStatus.pending
+    assert int(lease.remaining_seconds or 0) >= 11 * 60
+
+    # Accept resumes banked time (form minutes ignored when banked)
+    appr = client.post(f"/v1/admin/leases/{lease_id}/approve", json={"minutes": 99})
+    assert appr.status_code == 200, appr.text
+    assert appr.json()["status"] == "active"
+    assert 11 * 60 <= appr.json()["seconds_remaining"] <= 12 * 60
+
+    granted2 = client.post("/v1/sessions/request", headers=_auth(token))
+    assert granted2.status_code == 200, granted2.text
+    assert granted2.json()["lease_id"] == lease_id
+    assert granted2.json()["ps5"]["regist_key"] == ""
     db.refresh(lease)
     assert lease.status == LeaseStatus.active
     assert seconds_remaining(lease.ends_at) <= 12 * 60

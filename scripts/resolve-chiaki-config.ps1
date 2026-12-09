@@ -36,7 +36,12 @@ if (-not $CachePath) {
 
 function Get-ChiakiSessionUrl([object]$doc) {
     if ($null -eq $doc) { return $null }
-    # Preferred: top-level chiaki object
+    # Preferred for CloudPS: top-level cloudps object (ps5cloud.json)
+    if ($doc.cloudps -and $doc.cloudps.sessionServerUrl) {
+        $u = [string]$doc.cloudps.sessionServerUrl
+        if ($u.Trim()) { return $u.Trim().TrimEnd('/') }
+    }
+    # Legacy / shared Button.json: top-level chiaki object
     if ($doc.chiaki -and $doc.chiaki.sessionServerUrl) {
         $u = [string]$doc.chiaki.sessionServerUrl
         if ($u.Trim()) { return $u.Trim().TrimEnd('/') }

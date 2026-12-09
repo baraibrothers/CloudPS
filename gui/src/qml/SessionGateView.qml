@@ -9,6 +9,20 @@ Rectangle {
     color: "#000000"
     property bool allowClose: true
 
+    function formatHms(totalSec) {
+        var s = Math.max(0, Math.floor(Number(totalSec) || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        var parts = [];
+        if (h > 0)
+            parts.push(qsTr("%1 hr").arg(h));
+        if (m > 0 || h > 0)
+            parts.push(qsTr("%1 min").arg(m));
+        parts.push(qsTr("%1 sec").arg(sec));
+        return parts.join(" ");
+    }
+
     function stop() {
         Chiaki.cancelManagedSession();
         root.showMainView();
@@ -75,10 +89,28 @@ Rectangle {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             visible: Chiaki.sessionServer.secondsRemaining > 0
+            font.pixelSize: 22
+            font.bold: true
             color: Chiaki.sessionServer.busy ? "#ffb4b4" : "#3ecf8e"
-            text: Chiaki.sessionServer.busy
-                  ? qsTr("Time until free: %1s").arg(Chiaki.sessionServer.secondsRemaining)
-                  : qsTr("Session time left: %1s").arg(Chiaki.sessionServer.secondsRemaining)
+            text: {
+                const rem = Chiaki.sessionServer.secondsRemaining;
+                const hms = view.formatHms(rem);
+                if (Chiaki.sessionServer.busy)
+                    return qsTr("PS5 busy — free in %1").arg(hms);
+                if (Chiaki.sessionServer.state === "pending" || Chiaki.sessionServer.state === "paused")
+                    return qsTr("Time left: %1").arg(hms);
+                return qsTr("Session time left: %1").arg(hms);
+            }
+        }
+
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            visible: Chiaki.sessionServer.secondsRemaining > 0
+                     && (Chiaki.sessionServer.state === "pending" || Chiaki.sessionServer.state === "paused")
+            color: "#9bb0c7"
+            text: qsTr("Admin must Accept to resume. No PS5 credentials are stored on this PC.")
         }
 
         Row {

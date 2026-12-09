@@ -320,6 +320,33 @@ def register_device(
             db.refresh(existing)
             return existing, token
 
+    # Fallback: unique PC hostname (label) — recovers continuity when MAC fingerprint
+    # shifts (adapters up/down) but the same Windows machine name is still unique.
+    if lab:
+        same_label = list(
+            db.scalars(
+                select(Device)
+                .where(Device.revoked.is_(False))
+                .where(Device.label == lab)
+                .order_by(Device.created_at.desc())
+            ).all()
+        )
+        if len(same_label) == 1:
+            existing = same_label[0]
+            existing.token_hash = hash_token(token)
+            if mid:
+                existing.machine_id = mid
+            db.add(existing)
+            audit(
+                db,
+                "device_rebind",
+                f"username={existing.system_username} label={lab} machine_id={mid[:12] if mid else '-'}",
+                actor=existing.system_username,
+            )
+            db.commit()
+            db.refresh(existing)
+            return existing, token
+
     username = generate_system_username()
     for _ in range(5):
         exists = db.scalar(select(Device).where(Device.system_username == username))
@@ -428,12 +455,15 @@ async def request_session(
 ) -> Lease:
     """Create a pending lease on an available online console (no time start yet).
 
-    Flow: pick free+online console → pending (waiting for admin minutes) → approve.
+    Flow: pick free+online console → pending (waiting for admin) → approve.
     Does NOT capture PIN or hand Tailscale keys — that happens on admin approve.
 
-    If this device already has a paused lease with remaining time, resume it when
-    the console is free (no second Accept required).
+    If this device has a paused lease with banked time, re-queue it as *pending*
+    when a console is free. Admin must Accept/Deny again; Accept resumes the
+    banked remaining seconds (fresh PIN/keys — nothing stored on the client).
     """
+    del ts  # keys handed only on approve / admin resume
+
     # Same device already has active/pending → return it
     mine_active = db.scalar(
         select(Lease)
@@ -454,7 +484,29 @@ async def request_session(
 
     mine_paused = paused_lease_for_device(db, device.id)
     if mine_paused:
-        return await resume_lease(db, settings, ts, mine_paused, actor=device.system_username)
+        try:
+            console = pick_available_console(db, settings, refresh=True)
+        except NoConsoleAvailableError:
+            blocker = blocking_lease(db)
+            if blocker:
+                holder = db.get(Device, blocker.device_id)
+                raise BusyError(blocker, holder.system_username if holder else "unknown") from None
+            raise
+        mine_paused.status = LeaseStatus.pending
+        mine_paused.console_id = console.id
+        mine_paused.assigned_hostname = device.system_username
+        # Keep remaining_seconds banked; placeholder ends_at until Accept.
+        mine_paused.ends_at = utcnow() + timedelta(seconds=int(mine_paused.remaining_seconds or 0) or 60)
+        audit(
+            db,
+            "lease_rerequest",
+            f"lease={mine_paused.id} remaining_seconds={mine_paused.remaining_seconds} "
+            f"console={console.id}:{console.nickname}",
+            actor=device.system_username,
+        )
+        db.commit()
+        db.refresh(mine_paused)
+        return mine_paused
 
     try:
         console = pick_available_console(db, settings, refresh=True)
@@ -556,7 +608,14 @@ async def approve_lease(
     device = db.get(Device, lease.device_id)
     hostname = lease.assigned_hostname or (device.system_username if device else "cloudps-client")
     starts = utcnow()
-    ends = starts + timedelta(minutes=max(1, minutes))
+    # Re-Accept of a paused session keeps banked remaining time (ignore form minutes).
+    banked = int(lease.remaining_seconds or 0)
+    if banked > 0:
+        ends = starts + timedelta(seconds=banked)
+        duration_note = f"banked_seconds={banked}"
+    else:
+        ends = starts + timedelta(minutes=max(1, minutes))
+        duration_note = f"minutes={max(1, minutes)}"
 
     try:
         auth = await ts.create_auth_key(
@@ -570,6 +629,7 @@ async def approve_lease(
     lease.status = LeaseStatus.active
     lease.starts_at = starts
     lease.ends_at = ends
+    lease.remaining_seconds = 0
     lease.last_heartbeat_at = starts
     lease.assigned_hostname = hostname
     lease.tailscale_auth_key_id = auth.key_id
@@ -579,7 +639,7 @@ async def approve_lease(
     audit(
         db,
         "lease_approve",
-        f"lease={lease.id} minutes={minutes} device={hostname}",
+        f"lease={lease.id} {duration_note} device={hostname}",
         actor=actor,
     )
     db.commit()
@@ -596,6 +656,7 @@ async def deny_lease(
     if lease.status != LeaseStatus.pending:
         raise NotFoundError("lease is not pending")
     lease.status = LeaseStatus.revoked
+    lease.remaining_seconds = 0
     take_auth_key(lease.id)
     audit(db, "lease_deny", f"lease={lease.id}", actor=actor)
     db.commit()

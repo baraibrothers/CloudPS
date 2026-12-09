@@ -1,0 +1,6 @@
+# Copy to token.txt (gitignored) with a GitHub PAT that can write
+# baraibrothers/Button-config contents. One line, no quotes:
+#
+#   ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+#
+# Or set BUTTON_CONFIG_TOKEN / GITHUB_TOKEN in the shell instead.

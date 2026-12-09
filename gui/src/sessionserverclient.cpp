@@ -143,6 +143,7 @@ void SessionServerClient::cleanupLease(bool notify_server)
 		req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 		req.setRawHeader("X-Device-Token", device_token_.toUtf8());
 		req.setTransferTimeout(4000);
+		const bool pausing = seconds_remaining_ > 0;
 		QNetworkReply *reply = nam_->post(req, QByteArrayLiteral("{}"));
 		QEventLoop loop;
 		QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -150,12 +151,19 @@ void SessionServerClient::cleanupLease(bool notify_server)
 		loop.exec();
 		reply->deleteLater();
 		pending_ = Pending::None;
+		if(pausing)
+		{
+			// Keep seconds_remaining_ for UI (hr/min/sec) until user reconnects.
+			setState(QStringLiteral("paused"),
+				tr("Session paused — remaining time saved. Request again when ready."));
+		}
 	}
 
 	// Always disconnect Tailscale when the lease ends or Chiaki quits — stay offline
 	// until the next successful lease grant calls `up` again.
 	QString ts_err;
-	setState(QStringLiteral("tailscale"), tr("Disconnecting Tailscale..."));
+	if(state_ != QStringLiteral("paused"))
+		setState(QStringLiteral("tailscale"), tr("Disconnecting Tailscale..."));
 	tailscale_->logout(&ts_err);
 	tailscale_joined_ = false;
 
@@ -179,27 +187,27 @@ void SessionServerClient::cleanupLease(bool notify_server)
 
 static QString machineFingerprint()
 {
-	// Stable per-PC id from hardware MACs (hashed — raw MAC never leaves the PC).
+	// Stable per-PC id from physical NIC MACs (hashed — raw MAC never leaves the PC).
+	// Do NOT require IsUp: adapter up/down between launches previously changed the hash
+	// and made the same PC look new (lost paused-lease continuity / machine_id rebind).
 	QStringList macs;
 	const auto ifaces = QNetworkInterface::allInterfaces();
 	for(const QNetworkInterface &iface : ifaces)
 	{
 		const auto flags = iface.flags();
-		if(!(flags & QNetworkInterface::IsUp))
-			continue;
 		if(flags & QNetworkInterface::IsLoopBack)
 			continue;
 		const QString hw = iface.hardwareAddress().trimmed().toLower();
 		if(hw.isEmpty() || hw == QStringLiteral("00:00:00:00:00:00"))
 			continue;
-		// Skip typical virtual adapters that change often
 		const QString name = iface.humanReadableName().toLower();
 		if(name.contains(QStringLiteral("virtual"))
 			|| name.contains(QStringLiteral("vpn"))
 			|| name.contains(QStringLiteral("tailscale"))
 			|| name.contains(QStringLiteral("hyper-v"))
 			|| name.contains(QStringLiteral("vmware"))
-			|| name.contains(QStringLiteral("vbox")))
+			|| name.contains(QStringLiteral("vbox"))
+			|| name.contains(QStringLiteral("bluetooth")))
 			continue;
 		macs.append(hw);
 	}
@@ -386,8 +394,22 @@ void SessionServerClient::handlePending(const QJsonObject &obj)
 	system_username_ = obj.value(QStringLiteral("system_username")).toString(system_username_);
 	if(!system_username_.isEmpty())
 		emit systemUsernameChanged();
-	setState(QStringLiteral("pending"),
-		tr("Waiting for approval…"));
+	const int banked = obj.value(QStringLiteral("seconds_remaining")).toInt();
+	const bool resume = obj.value(QStringLiteral("resume")).toBool(banked > 0);
+	if(banked > 0)
+	{
+		seconds_remaining_ = banked;
+		emit secondsRemainingChanged();
+	}
+	const QString serverMsg = obj.value(QStringLiteral("message")).toString();
+	QString msg = serverMsg;
+	if(msg.isEmpty())
+	{
+		msg = resume
+			? tr("Resume requested — waiting for admin…")
+			: tr("Waiting for approval…");
+	}
+	setState(QStringLiteral("pending"), msg);
 	if(!busy_poll_timer_->isActive())
 		busy_poll_timer_->start();
 }

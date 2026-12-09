@@ -80,9 +80,37 @@ echo Log: %LOG_FILE%
 echo This can take a long time on first run.
 echo.
 
+rem Mode: Testing vs Release (can also pass -Testing / -Release to the .ps1)
+set "MODE_ARG="
+echo %*|findstr /I /C:"-Testing" /C:"-Release" >nul
+if %ERRORLEVEL% equ 0 goto :have_mode
+if /I "%CLOUDPS_TESTING%"=="1" (
+  set "MODE_ARG=-Testing"
+  goto :have_mode
+)
+if /I "%CLOUDPS_RELEASE%"=="1" (
+  set "MODE_ARG=-Release"
+  goto :have_mode
+)
+
+echo Are you doing testing?
+echo   Y = Testing  — local build only ^(no Chromebox upload, no release JSON^)
+echo   N = Release  — next version from ps5cloud.json, upload Chromebox, print JSON to copy
+echo.
+set /p "TEST_ANS=Testing (Y/N)? "
+if /I "%TEST_ANS%"=="Y" set "MODE_ARG=-Testing"
+if /I "%TEST_ANS%"=="YES" set "MODE_ARG=-Testing"
+if /I "%TEST_ANS%"=="N" set "MODE_ARG=-Release"
+if /I "%TEST_ANS%"=="NO" set "MODE_ARG=-Release"
+if not defined MODE_ARG set "MODE_ARG=-Testing"
+
+:have_mode
+echo Mode arg: %MODE_ARG%
+echo.
+
 rem -File keeps %%* argument parsing correct; transcript inside the .ps1 writes the log.
 set "CHIAKI_SHARE_LOG=%LOG_FILE%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-chiaki-share.ps1" %*
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-chiaki-share.ps1" %* %MODE_ARG%
 set ERR=%ERRORLEVEL%
 if %ERR% neq 0 (
   echo.
@@ -102,11 +130,22 @@ echo  SUCCESS - old build/zip removed after new package completed
 echo ============================================================
 set "NEW_BUILD=%CD%\dist\CloudPS-Win"
 set "ZIP_PATH=%CD%\chiaki-stack\client-files\cloudps-share.zip"
+set "BUILD_MODE=unknown"
+set "BUILD_VER="
 if exist "%CD%\dist\last-chiaki-share-locations.txt" (
   for /f "usebackq tokens=1,* delims==" %%A in ("%CD%\dist\last-chiaki-share-locations.txt") do (
     if /I "%%A"=="NEW_BUILD" set "NEW_BUILD=%%B"
     if /I "%%A"=="ZIP" set "ZIP_PATH=%%B"
+    if /I "%%A"=="MODE" set "BUILD_MODE=%%B"
+    if /I "%%A"=="VERSION" set "BUILD_VER=%%B"
   )
+)
+echo.
+echo  MODE:
+echo    %BUILD_MODE%
+if defined BUILD_VER (
+  echo  VERSION:
+  echo    %BUILD_VER%
 )
 echo.
 echo  NEW BUILD LOCATION:
@@ -117,6 +156,15 @@ echo    %ZIP_PATH%
 echo.
 echo  LOG:
 echo    %LOG_FILE%
+if /I "%BUILD_MODE%"=="release" (
+  echo.
+  echo  Release JSON to copy was printed above / in the log.
+  echo  Also saved: %CD%\dist\ps5cloud.release.json
+)
+if /I "%BUILD_MODE%"=="testing" (
+  echo.
+  echo  Testing: no Chromebox upload and no ps5cloud.json publish.
+)
 echo.
 echo ============================================================
 if not defined CHIAKI_NO_PAUSE pause

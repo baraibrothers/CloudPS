@@ -79,8 +79,15 @@
       {% if pending_leases %}
         {% for p in pending_leases %}
           <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
-            <span class="pill busy">WAITING</span>
-            <p><strong>{{ p.system_username }}</strong></p>
+            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+              <span class="pill busy">RESUME</span>
+            {% else %}
+              <span class="pill busy">WAITING</span>
+            {% endif %}
+            <p><strong>{% if p.device_label %}{{ p.device_label }}{% else %}{{ p.system_username }}{% endif %}</strong></p>
+            <p class="muted">
+              ID {{ p.system_username }}{% if p.machine_id_short %} · fp {{ p.machine_id_short }}{% endif %}
+            </p>
             <p class="muted">
               Console:
               {% if p.console_nickname %}<strong>{{ p.console_nickname }}</strong> ({{ p.console_kind }} · {{ p.console_host }})
@@ -88,18 +95,28 @@
               {% elif p.console_online is sameas false %}<span class="pill busy">offline</span>{% endif %}
               {% else %}unassigned{% endif %}
             </p>
+            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+              <p class="muted">Banked time left: <strong>{{ p.seconds_remaining | hms }}</strong> — Accept resumes this remaining allocation (fresh PIN; no stored PS5 keys).</p>
+            {% endif %}
             <p class="muted">Requested {{ p.starts_at }} · lease {{ p.lease_id }}</p>
+            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+            <form method="post" action="/leases/{{ p.lease_id }}/approve">
+              <input type="hidden" name="minutes" value="{{ ((p.seconds_remaining + 59) // 60) }}"/>
+              <button type="submit">Accept &amp; resume banked time</button>
+            </form>
+            {% else %}
             <form method="post" action="/leases/{{ p.lease_id }}/approve">
               <label>Lease minutes</label>
               <input name="minutes" type="number" min="1" max="1440" value="{{ console.default_lease_minutes }}"/>
               <button type="submit">Accept &amp; allocate time</button>
             </form>
-            <form method="post" action="/leases/{{ p.lease_id }}/deny" onsubmit="return confirm('Deny this request?')">
+            {% endif %}
+            <form method="post" action="/leases/{{ p.lease_id }}/deny" onsubmit="return confirm('Deny this request? Banked time will be discarded.')">
               <button class="danger" type="submit">Deny</button>
             </form>
           </div>
         {% endfor %}
-        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client.</p>
+        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client. Resume Accept uses banked remaining time.</p>
       {% else %}
         <span class="pill ok">NONE</span>
         <p class="muted">No clients waiting for approval.</p>
@@ -110,8 +127,9 @@
       <h2>Active lease</h2>
       {% if lease %}
         <span class="pill busy">BUSY</span>
-        <p><strong>{{ lease.system_username }}</strong></p>
-        <p class="muted">Ends at {{ lease.ends_at }} · {{ lease.seconds_remaining }}s left</p>
+        <p><strong>{% if lease.device_label %}{{ lease.device_label }}{% else %}{{ lease.system_username }}{% endif %}</strong></p>
+        <p class="muted">ID {{ lease.system_username }}{% if lease.machine_id_short %} · fp {{ lease.machine_id_short }}{% endif %}</p>
+        <p class="muted">Ends at {{ lease.ends_at }} · <strong>{{ lease.seconds_remaining | hms }}</strong> left</p>
         <p class="muted">Lease {{ lease.lease_id }}</p>
         <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:inline">
           <input type="hidden" name="extra_minutes" value="15"/>
@@ -151,8 +169,9 @@
         {% for p in paused_leases %}
           <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
             <span class="pill">PAUSED</span>
-            <p><strong>{{ p.system_username }}</strong></p>
-            <p class="muted">{{ p.seconds_remaining }}s banked · lease {{ p.lease_id }}</p>
+            <p><strong>{% if p.device_label %}{{ p.device_label }}{% else %}{{ p.system_username }}{% endif %}</strong></p>
+            <p class="muted">ID {{ p.system_username }}{% if p.machine_id_short %} · fp {{ p.machine_id_short }}{% endif %}</p>
+            <p class="muted"><strong>{{ p.seconds_remaining | hms }}</strong> banked · lease {{ p.lease_id }}</p>
             <form method="post" action="/leases/{{ p.lease_id }}/extend" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
               <div>
                 <label>Add minutes</label>
@@ -257,18 +276,19 @@
 
     <section class="card wide">
       <h2>Devices</h2>
-      <p class="muted">Username = Tailscale hostname for that PC. With machine_id, the same PC keeps one username.</p>
+      <p class="muted">PC name (hostname) is the primary label. Tailscale host stays <code>cloudps-xxxxxx</code>. Fingerprint is a hashed MAC/GUID so the same PC rebinds across launches.</p>
       <form method="post" action="/purge-session-data"
             onsubmit="return confirm('Delete ALL devices, leases, and audit log? Console + Tailscale settings are kept.')">
         <button class="danger" type="submit">Delete all devices / leases / audit</button>
       </form>
       <table>
-        <thead><tr><th>Username (Tailscale host)</th><th>PC label</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>PC name</th><th>Tailscale ID</th><th>Fingerprint</th><th>Status</th><th></th></tr></thead>
         <tbody>
         {% for d in devices %}
           <tr>
+            <td><strong>{{ d.label or '—' }}</strong></td>
             <td>{{ d.system_username }}</td>
-            <td>{{ d.label }}</td>
+            <td class="muted">{% if d.machine_id %}{{ d.machine_id[:12] }}{% else %}—{% endif %}</td>
             <td>{% if d.revoked %}<span class="pill busy">revoked</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
             <td>
               {% if not d.revoked %}
@@ -279,7 +299,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td colspan="4" class="muted">No devices registered yet.</td></tr>
+          <tr><td colspan="5" class="muted">No devices registered yet.</td></tr>
         {% endfor %}
         </tbody>
       </table>

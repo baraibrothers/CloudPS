@@ -1,0 +1,24 @@
+---
+description: Do not modify CloudPS auto-update / release publish logic unless the user explicitly asks
+globs: scripts/cloudps-auto-update.ps1,scripts/build-chiaki-share.ps1,scripts/build-chiaki-share.bat,gui/src/cloudpsautoupdater.cpp,gui/include/cloudpsautoupdater.h,gui/src/main.cpp,docs/setup/cloudps-auto-update.md,docs/setup/ps5cloud.json.example,chiaki-stack/client-files/update-manifest.json,chiaki-stack/client-files/index.html
+alwaysApply: true
+---
+
+# CloudPS auto-update freeze
+
+The customer update path is **settled**. Do **not** edit, refactor, “improve”, or touch these unless the user **explicitly** asks to change update behavior:
+
+- In-EXE updater: `gui/src/cloudpsautoupdater.cpp`, `gui/include/cloudpsautoupdater.h`, and the startup call / `--skip-update` wiring in `gui/src/main.cpp`
+- Optional bat/PowerShell updater: `scripts/cloudps-auto-update.ps1`
+- Release packaging + Chromebox upload + GitHub `ps5cloud.json` publish: `scripts/build-chiaki-share.ps1`, `scripts/build-chiaki-share.bat`
+- Docs / example JSON / download page copy tied to this flow: `docs/setup/cloudps-auto-update.md`, `docs/setup/ps5cloud.json.example`, `chiaki-stack/client-files/index.html`
+
+## Allowed without reopening the design
+
+- Running `build-chiaki-share` Release/Testing as an operator action
+- Bumping app version / shipping a new zip through the existing release script
+- Putting a PAT in gitignored `.github/token.txt` (never commit tokens)
+
+## If a change is required
+
+Stop and confirm with the user first. Do not drive-by rewrite download method, version compare, GitHub push, Chromebox upload, or relaunch/`--skip-update` behavior.

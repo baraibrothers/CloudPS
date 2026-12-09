@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "cloudps": {
+    "enabled": true,
+    "sessionServerUrl": "https://cloudps5.knightflix.in",
+    "downloadUrl": "https://cloudps5.knightflix.in/download/",
+    "captureUrl": "https://cloudps5.knightflix.in/capture/"
+  },
+  "update": {
+    "enabled": true,
+    "version": "1.10.1",
+    "channel": "stable",
+    "mandatory": true,
+    "packageUrl": "https://cloudps5.knightflix.in/download/cloudps-share.zip",
+    "packageSha256": "REPLACE_WITH_SHA256_OF_cloudps-share.zip",
+    "packageSizeBytes": 0,
+    "minLauncherVersion": "1.0.0",
+    "releaseNotes": "Initial CloudPS auto-update channel",
+    "checkUrl": "https://raw.githubusercontent.com/baraibrothers/Button-config/main/ps5cloud.json"
+  }
+}

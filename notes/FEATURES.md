@@ -2,12 +2,54 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-10 — Release auto-pushes ps5cloud.json via .github/token.txt
+
+- **What**: `build-chiaki-share` Release pushes `ps5cloud.json` to `baraibrothers/Button-config` through the GitHub Contents API. Token from gitignored `.github/token.txt` (or `BUTTON_CONFIG_TOKEN` / `GITHUB_TOKEN`). Example at `.github/token.txt.example`.
+- **Why**: Operators should not hand-paste JSON after every release.
+- **Paths**: `scripts/build-chiaki-share.ps1`, `.gitignore`, `docs/setup/cloudps-auto-update.md`.
+- **Needs**: create `.github/token.txt` with a PAT (contents:write on Button-config) if missing.
+
+## 2026-12-10 — In-EXE auto-update (no bat required)
+
+- **What**: `CloudPS.exe` checks `ps5cloud.json` / `update-manifest.json` on startup, downloads+verifies+applies the zip (Windows rename-replace for running EXE/DLLs), relaunches with `--skip-update`, and sets `session-server` from JSON when the CLI flag is missing. `CloudPS.bat` remains optional.
+- **Why**: Customers double-click the EXE; bat-only update never ran for them.
+- **Paths**: `gui/src/cloudpsautoupdater.cpp`, `gui/src/main.cpp`, `docs/setup/cloudps-auto-update.md`.
+- **Needs**: ship a release that includes this binary (existing installs still need one bat/manual zip to reach this build).
+
+## 2026-12-10 — Auto-update download fix + same-PC identity
+
+- **What**: (1) `cloudps-auto-update.ps1` downloads the ~200MB zip via `curl.exe` (fallback WebClient). Windows PowerShell `Invoke-WebRequest` fails/hangs on that package and left 0-byte cache files. (2) Dashboard shows **PC hostname** first + short machine fingerprint. (3) Register rebinds by unique `label` when MAC hash shifts. (4) Client fingerprint no longer requires NICs `IsUp`.
+- **Why**: Auto-update looked broken after publishing 1.10.2; same PC could look new after adapter up/down or admin only saw `cloudps-xxxxxx`.
+- **Paths**: `scripts/cloudps-auto-update.ps1`; `gui/src/sessionserverclient.cpp`; `session-server` services/schemas/dashboard/tests.
+- **Needs**: Chromebox reachable (Tailscale) to deploy session-server + upload client release.
+
+## 2026-12-10 — Release Chromebox upload quoting fix
+
+- **What**: `Publish-ClientFilesToChromebox` writes a temp `.py` and passes paths via env (no `python -c`); zip finalize retries when the share zip is locked. Release `1.10.2` uploaded to Chromebox `client-files/`.
+- **Why**: PowerShell stripped quotes in inline Python (`os.environ.get(CHROMEBOX_HOST, 192.168.1.7)` SyntaxError); stuck `push-chiaki-stack` also held the zip.
+- **Paths**: `scripts/build-chiaki-share.ps1`; Chromebox `/opt/cloudps/client-files/`.
+- **Needs**: paste printed JSON into GitHub `Button-config/ps5cloud.json` (`update.version` `1.10.2`, SHA `3db78f52…`).
+
+## 2026-12-09 — CloudPS auto-update via ps5cloud.json
+
+- **What**: `CloudPS.bat` runs `cloudps-auto-update.ps1` before launch. Fetches GitHub `ps5cloud.json` `update.*`; if remote version > local `version.txt`, downloads zip from `packageUrl`, verifies SHA-256, applies over install dir, then launches `CloudPS.exe`. Fallback manifest: `/download/update-manifest.json` on existing `client-dist` (no new container). Oracle `/download/` proxy unchanged.
+- **Why**: Push client updates without hand-copying zips to every PC.
+- **Paths**: `scripts/cloudps-auto-update.ps1`, `scripts/build-chiaki-share.ps1`, `docs/setup/cloudps-auto-update.md`, `docs/setup/ps5cloud.json.example`.
+- **Needs**: publish JSON on Button-config; rebuild+push zip; paste printed SHA into `update.packageSha256`.
+
+## 2026-12-09 — Reconnect needs admin Accept; hide Add Manual Host
+
+- **What**: After disconnect, banked remaining time is shown on the session gate. Reconnect re-queues the same lease as **pending** (not auto-grant). Admin Accept resumes banked seconds with a fresh PIN (no stored PS5 keys); Deny discards banked time. Removed **Add Manual Host** from the CloudPS toolbar.
+- **Why**: Operators want to re-approve resumes; customers should see time left and not add manual hosts.
+- **Paths**: `session-server` services/client/admin/dashboard/tests; `gui` SessionGateView/MainView/sessionserverclient.
+- **Needs**: redeploy session-server + rebuild CloudPS.
+
 ## 2026-12-09 — Pause/resume leases + hide RemindDialog + custom admin time
 
-- **What**: (1) CloudPS hides all Steam/PSN `RemindDialog` prompts. (2) Disconnect with time left → `POST /pause` banks `remaining_seconds` and frees the console; reconnect `POST /sessions/request` auto-resumes without a second Accept; stale heartbeats pause instead of revoke. (3) Client still reminds at 10/5/2/1 min (“reach out to admin to increase time”). (4) Dashboard/API: add any minutes, set absolute remaining, paused-leases card (+ resume/revoke).
+- **What**: (1) CloudPS hides all Steam/PSN `RemindDialog` prompts. (2) Disconnect with time left → `POST /pause` banks `remaining_seconds` and frees the console; reconnect re-queues for admin Accept (see entry above). (3) Client still reminds at 10/5/2/1 min. (4) Dashboard/API: add any minutes, set absolute remaining, paused-leases card.
 - **Why**: Proper time utilization on drop/reconnect; admins need arbitrary extend amounts; RemindDialogs are not part of CloudPS UX.
 - **Paths**: `gui/src/qml/Main.qml`, `MainView.qml`, `sessionserverclient.*`, `qmlbackend.cpp`; `session-server` models/services/client/admin/dashboard/database/tests.
-- **Needs**: none — built, deployed, API E2E×2 + client pause/resume E2E×2 PASS.
+- **Needs**: superseded by admin re-Accept resume flow.
 
 ## 2026-12-09 — Never reuse PS5 regist/morning across leases
 

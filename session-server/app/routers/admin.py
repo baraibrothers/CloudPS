@@ -125,12 +125,34 @@ router = APIRouter(tags=["admin"])
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent / "templates"))
 
 
+def _format_hms(seconds: int) -> str:
+    """Human duration: '1 hr 2 min 3 sec' (omit zero hours; always show min when hours>0)."""
+    s = max(0, int(seconds or 0))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    parts: list[str] = []
+    if h:
+        parts.append(f"{h} hr")
+    if m or h:
+        parts.append(f"{m} min")
+    parts.append(f"{sec} sec")
+    return " ".join(parts)
+
+
+templates.env.filters["hms"] = _format_hms
+
+
+def _machine_id_short(device: Device | None) -> str:
+    mid = ((getattr(device, "machine_id", "") or "") if device else "").strip().lower()
+    return mid[:12] if mid else ""
+
+
 def _lease_out(db: Session, lease: Lease) -> LeaseOut:
     device = db.get(Device, lease.device_id)
     cons = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
     if lease.status == LeaseStatus.active:
         rem = seconds_remaining(lease.ends_at)
-    elif lease.status == LeaseStatus.paused:
+    elif lease.status in (LeaseStatus.paused, LeaseStatus.pending):
         rem = int(lease.remaining_seconds or 0)
     else:
         rem = 0
@@ -138,6 +160,8 @@ def _lease_out(db: Session, lease: Lease) -> LeaseOut:
         lease_id=lease.id,
         device_id=lease.device_id,
         system_username=device.system_username if device else "",
+        device_label=(device.label if device else "") or "",
+        machine_id_short=_machine_id_short(device),
         status=lease.status.value,
         starts_at=lease.starts_at,
         ends_at=lease.ends_at,
@@ -355,6 +379,7 @@ def list_devices(db: Session = Depends(get_db)):
             system_username=d.system_username,
             label=d.label,
             has_machine_id=bool((getattr(d, "machine_id", "") or "").strip()),
+            machine_id_short=_machine_id_short(d),
             revoked=d.revoked,
             created_at=d.created_at,
         )

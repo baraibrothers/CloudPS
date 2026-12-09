@@ -29,6 +29,7 @@ class DeviceInfo(BaseModel):
     system_username: str
     label: str
     has_machine_id: bool = False
+    machine_id_short: str = ""  # first 12 hex chars of hashed MAC/GUID fingerprint
     revoked: bool
     created_at: UtcDateTime
 
@@ -64,10 +65,14 @@ class SessionPending(BaseModel):
     message: str = "Waiting for admin approval"
     requested_at: UtcDateTime
     system_username: str = ""
+    device_label: str = ""  # PC hostname for admin spotting
     console_id: int | None = None
     console_nickname: str = ""
     console_kind: str = ""
     console_host: str = ""
+    # Banked time from a prior disconnect (0 for brand-new requests).
+    seconds_remaining: int = 0
+    resume: bool = False
 
 
 class ConsoleStatusOut(BaseModel):
@@ -169,6 +174,8 @@ class LeaseOut(BaseModel):
     lease_id: str
     device_id: str
     system_username: str
+    device_label: str = ""  # PC hostname
+    machine_id_short: str = ""
     status: str
     starts_at: datetime
     ends_at: datetime

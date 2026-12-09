@@ -55,10 +55,6 @@ Pane {
             if (typeof Chiaki.createSteamShortcut === "function") root.showSteamShortcutDialog(false);
             event.accepted = true;
             break;
-        case Qt.Key_F2:
-            root.showManualHostDialog();
-            event.accepted = true;
-            break;
         }
     }
 
@@ -132,27 +128,6 @@ Pane {
                 focusPolicy: Qt.NoFocus
                 Material.roundedScale: Material.SmallScale
                 visible: !Chiaki.settings.psnAuthToken
-            }
-
-            Button {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 300
-                flat: true
-                text: "Add Manual Host"
-                focusPolicy: Qt.NoFocus
-                onClicked: root.showManualHostDialog()
-                Material.roundedScale: Material.SmallScale
-                Image {
-                    anchors {
-                        left: parent.left
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 12
-                    }
-                    width: 28
-                    height: 28
-                    sourceSize: Qt.size(width, height)
-                    source: "qrc:/icons/r3.svg"
-                }
             }
 
             Button {
@@ -410,6 +385,62 @@ Pane {
             margins: 20
         }
         text: Qt.application.version
+    }
+
+    function formatHms(totalSec) {
+        var s = Math.max(0, Math.floor(Number(totalSec) || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        var parts = [];
+        if (h > 0)
+            parts.push(qsTr("%1 hr").arg(h));
+        if (m > 0 || h > 0)
+            parts.push(qsTr("%1 min").arg(m));
+        parts.push(qsTr("%1 sec").arg(sec));
+        return parts.join(" ");
+    }
+
+    // Banked session time after disconnect — reconnect asks admin Accept again.
+    Column {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: logoImage.top
+        anchors.bottomMargin: 24
+        spacing: 10
+        width: Math.min(parent.width - 80, 480)
+        visible: Chiaki.managedSessionEnabled
+                 && Chiaki.sessionServer
+                 && Chiaki.sessionServer.secondsRemaining > 0
+                 && (Chiaki.sessionServer.state === "paused"
+                     || Chiaki.sessionServer.state === "pending"
+                     || Chiaki.sessionServer.state === "error"
+                     || Chiaki.sessionServer.state === "cancelled"
+                     || Chiaki.sessionServer.state === "idle"
+                     || Chiaki.sessionServer.state === "tailscale")
+
+        Label {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 28
+            font.bold: true
+            color: "#3ecf8e"
+            text: qsTr("Time left: %1").arg(consolePane.formatHms(Chiaki.sessionServer.secondsRemaining))
+        }
+
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            color: "#9bb0c7"
+            text: qsTr("Session paused. Reconnect when the PS5 is free — admin must Accept. No credentials stored.")
+        }
+
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Reconnect / Request session")
+            Material.background: Material.accent
+            onClicked: root.showSessionGateView()
+        }
     }
 
     Image {

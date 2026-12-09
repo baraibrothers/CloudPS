@@ -148,19 +148,40 @@ async def sessions_request(
     if lease.status == LeaseStatus.pending:
         cons = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
         nick = cons.nickname if cons else ""
+        banked = int(lease.remaining_seconds or 0)
+        is_resume = banked > 0
+        if is_resume:
+            h, rem = divmod(banked, 3600)
+            m, sec = divmod(rem, 60)
+            hms_parts = []
+            if h:
+                hms_parts.append(f"{h} hr")
+            if m or h:
+                hms_parts.append(f"{m} min")
+            hms_parts.append(f"{sec} sec")
+            hms = " ".join(hms_parts)
+            msg = (
+                f"Resume requested — {hms} left. Waiting for admin to Accept "
+                f"(console {nick})"
+                if nick
+                else f"Resume requested — {hms} left. Waiting for admin to Accept"
+            )
+        elif nick:
+            msg = f"Console {nick} reserved — waiting for admin to set minutes and Accept"
+        else:
+            msg = "Waiting for admin approval — open the dashboard to accept and set minutes"
         pending = SessionPending(
             lease_id=lease.id,
             requested_at=lease.created_at or lease.starts_at,
             system_username=device.system_username,
-            message=(
-                f"Console {nick} reserved — waiting for admin to set minutes and Accept"
-                if nick
-                else "Waiting for admin approval — open the dashboard to accept and set minutes"
-            ),
+            device_label=(device.label or "").strip(),
+            message=msg,
             console_id=lease.console_id,
             console_nickname=nick,
             console_kind=(cons.kind if cons else "") or "",
             console_host=(cons.host if cons else "") or "",
+            seconds_remaining=banked,
+            resume=is_resume,
         )
         return JSONResponse(status_code=202, content=pending.model_dump(mode="json"))
 

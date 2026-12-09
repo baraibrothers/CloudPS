@@ -19,6 +19,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <controllermanager.h>
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
+#include <cloudpsautoupdater.h>
 #include <QApplication>
 #include <QtTypes>
 
@@ -195,8 +196,39 @@ int real_main(int argc, char *argv[])
 	QCommandLineOption session_server_option("session-server", "Managed session-server base URL (owns PS5 credentials and Tailscale auth keys).", "url");
 	parser.addOption(session_server_option);
 
+	QCommandLineOption skip_update_option("skip-update", "Skip CloudPS auto-update check (used after a successful in-app update relaunch).");
+	parser.addOption(skip_update_option);
+
 	parser.process(app);
 	QStringList args = parser.positionalArguments();
+
+	// Customers often double-click CloudPS.exe (no .bat). Check/apply updates here,
+	// then ensure a session-server URL is set from ps5cloud.json when CLI omitted it.
+	{
+		QStringList relaunch_args = QCoreApplication::arguments();
+		if(!relaunch_args.isEmpty())
+			relaunch_args.removeFirst(); // drop exe path
+		const CloudPsAutoUpdateResult upd = CloudPsAutoUpdater::run(relaunch_args);
+		if(upd.updated)
+			return 0;
+
+		Settings settings_probe(parser.isSet(profile_option) ? parser.value(profile_option) : QString());
+		Settings alt_probe(parser.isSet(profile_option) ? "" : settings_probe.GetCurrentProfile());
+		const bool use_alt_probe = !parser.isSet(profile_option);
+		Settings *active_probe = use_alt_probe ? &alt_probe : &settings_probe;
+		if(parser.isSet(session_server_option))
+		{
+			active_probe->SetSessionServerUrl(parser.value(session_server_option));
+			active_probe->EnforceManagedSessionNoPersist();
+			active_probe->Sync();
+		}
+		else if(active_probe->GetSessionServerUrl().isEmpty() && !upd.sessionServerUrl.isEmpty())
+		{
+			active_probe->SetSessionServerUrl(upd.sessionServerUrl);
+			active_probe->EnforceManagedSessionNoPersist();
+			active_probe->Sync();
+		}
+	}
 
 	Settings settings(parser.isSet(profile_option) ? parser.value(profile_option) : QString());
 	bool exit_app_on_stream_exit = parser.isSet(stream_exit_option);
@@ -224,6 +256,18 @@ int real_main(int argc, char *argv[])
 		// URL may be stored; wipe any PS5/session secrets that must never live on the client.
 		active_settings->EnforceManagedSessionNoPersist();
 		active_settings->Sync();
+	}
+	else
+	{
+		// Re-read: updater block above may have persisted session URL into the same ini.
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		if(active_settings->GetSessionServerUrl().isEmpty())
+		{
+			// Last-resort public default so bare CloudPS.exe still enters managed mode.
+			active_settings->SetSessionServerUrl(QStringLiteral("https://cloudps5.knightflix.in"));
+			active_settings->EnforceManagedSessionNoPersist();
+			active_settings->Sync();
+		}
 	}
 
 	if(args.length() == 0)

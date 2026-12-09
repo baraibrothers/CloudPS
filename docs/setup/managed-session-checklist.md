@@ -17,6 +17,6 @@
 - [ ] First launch shows assigned username
 - [ ] Second PC while busy shows countdown
 - [ ] Admin +15/+30 / custom add / set-remaining; heartbeat picks up new `ends_at`
-- [ ] Disconnect pauses timer (banked remaining); reconnect resumes without re-Accept
+- [ ] Disconnect pauses timer (banked remaining shown); reconnect waits for admin Accept to resume banked time
 - [ ] Admin revoke disconnects client (discards banked time)
 - [ ] Confirm `%APPDATA%\Chiaki\Chiaki.conf` has no server regist/morning/Tailscale auth keys

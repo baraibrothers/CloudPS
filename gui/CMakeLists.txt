@@ -43,6 +43,8 @@ set(SOURCE_FILES
 	src/jsonrequester.cpp
 	include/sessionserverclient.h
 	src/sessionserverclient.cpp
+	include/cloudpsautoupdater.h
+	src/cloudpsautoupdater.cpp
 	include/tailscalecontroller.h
 	src/tailscalecontroller.cpp
 	src/qml/qml.qrc

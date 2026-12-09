@@ -1,0 +1,41 @@
+# CloudPS auto-update
+
+## Flow (customers)
+
+Customers normally double-click **`CloudPS.exe`**. On startup the EXE:
+
+1. Fetches **`ps5cloud.json`** from GitHub (`update.*` + `cloudps.sessionServerUrl`).
+2. Falls back to `https://cloudps5.knightflix.in/download/update-manifest.json` if needed.
+3. Compares `update.version` to local `version.txt` (or the built-in app version).
+4. If newer: downloads `packageUrl`, verifies `packageSha256`, extracts over the install folder (Windows rename-replace for the running EXE/DLLs), writes `version.txt`, relaunches itself with `--skip-update`, and exits.
+5. If already current (or update skipped): continues into the app and ensures a session-server URL is set (from JSON, or `https://cloudps5.knightflix.in`).
+
+`CloudPS.bat` still works (runs `cloudps-auto-update.ps1` then starts the EXE) but is **optional** for customers.
+
+Skip flags: `--skip-update` or env `CLOUDPS_SKIP_UPDATE=1`.
+
+## Stack / Oracle
+
+- **No new container** — existing `client-dist` (`:18081`) already serves the zip.
+- **Oracle Caddy** already proxies `/download/*` → Chromebox `:18081`. No new route required.
+
+## Publish an update
+
+1. **Token:** Release creates `.github/token.txt` automatically if it is missing or empty (gitignored). Paste a GitHub PAT with Contents write on `baraibrothers/Button-config`, then re-run Release. See also `.github/token.txt.example`.
+2. Run `scripts\build-chiaki-share.bat` and answer **N** (Release), or `CLOUDPS_RELEASE=1` / `-Release`.
+
+Release does:
+
+- Bump version from live `ps5cloud.json`
+- Package + upload Chromebox `client-files/` (`cloudps-share.zip`, versioned zip, `update-manifest.json`)
+- Push `ps5cloud.json` to GitHub via the token (raw URL below)
+
+Target JSON: https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/ps5cloud.json
+
+Non-interactive: `CLOUDPS_TESTING=1` or `CLOUDPS_RELEASE=1`, or pass `-Testing` / `-Release` to the `.ps1`.
+
+If `token.txt` is missing, the script still prints the JSON and tells you to create the token file (manual paste remains a fallback).
+
+## Example JSON shape
+
+See `docs/setup/ps5cloud.json.example`.

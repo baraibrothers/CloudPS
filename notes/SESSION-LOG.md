@@ -2,9 +2,25 @@
 
 Ongoing decisions and gotchas. Newest at top. No secrets.
 
+## 2026-12-10
+
+- **Release JSON always `update.mandatory: true`**: `build-chiaki-share` Release hard-codes mandatory true; live 1.10.3 JSON updated to match.
+- **Release 1.10.3 shipped to Chromebox**: SHA `8e97af3e30b84818b6b757bd94b635f1069476002507df14c6fb3eaf93c3cdb7`, size `200817714`. Public `/download/update-manifest.json` matches. Session-server redeployed (PC name + fingerprint on dashboard). GitHub raw still needs token push for `1.10.3` if not updated yet.
+- **Release → GitHub JSON**: `build-chiaki-share` Release reads `.github/token.txt` (gitignored) and PUTs `ps5cloud.json` to Button-config. If the file is missing/empty, Release **creates** the stub at `.github/token.txt` and prints paste instructions (still gitignored).
+- **Update logic freeze rule**: `.cursor/rules/cloudps-auto-update-freeze.mdc` — do not touch in-EXE/PS1/release update paths unless explicitly asked.
+- **In-EXE auto-update**: Customers launch `CloudPS.exe`; updater runs inside the process (Qt network + tar/Expand-Archive + Win32 rename-replace), then relaunches. Also persists `sessionServerUrl` from ps5cloud.json when `--session-server` is omitted. Bat optional.
+- **Auto-update root cause**: `Invoke-WebRequest` cannot download `/download/cloudps-share.zip` (~200MB) — fails/hangs, 0-byte cache. `curl.exe` / WebClient OK (~1.5MB/s, ~2.5min). Fixed updater verified 1.10.1→1.10.2. Live GitHub `update.mandatory` is currently `true`.
+- **Same-session audit**: `5700x` / `cloudps-605eb6` machine_id rebind + pause/rerequest/approve worked (same lease). `Asus-ROG-Rahul` leases were **revoked** (not paused) so nothing to continue. Paused leftovers: `5700x` ~58m, `push-hop` ~43m.
+- **Chromebox unreachable from this PC now**: WiFi `192.168.1.15` but `.7` SSH/18080 timeout; Tailscale **Logged out**. Public `cloudps5.knightflix.in` still works via Oracle. Cannot deploy session-server / upload 1.10.3 until Tailscale or LAN to Chromebox is back. Local Testing package `1.10.3` ready under `dist/CloudPS-Win` + `client-files/cloudps-share.zip`.
+- **Release upload fix + 1.10.2**: `python -c` via PowerShell ate string quotes → SyntaxError; switched Chromebox upload to temp `.py` + env paths. Also retry zip replace when locked (stuck `push-chiaki-stack.py` held `cloudps-share.zip`). PackageOnly `-Release` exit 0; Chromebox has zip + `cloudps-share-1.10.2.zip` + `update-manifest.json`. SHA `3db78f52da00a768bc6484d4c7b1516f5ba7a0826477fec43502a68e722b27b1`.
+
 ## 2026-12-09
 
-- **Pause/resume + RemindDialog hide + custom extend**: Client `cleanupLease` with rem>0 sync-POSTs `/pause` (banks seconds; async was racing process exit); `/end` only when rem=0. Sweeper stale heartbeat → pause. Resume on next request (capture PIN + new TS key). Admin set-remaining + custom add minutes on active/paused. RemindDialogs no-op. Unit tests 23 green. Deployed cloudps stack. E2E API×2 PASS (pause/set-remaining/resume). Client E2E×2 PASS (Accept→active→kill→sweeper pause→relaunch resume).
+- **Banked time UI as hr/min/sec**: Session gate + main-view reconnect banner + admin dashboard (`hms` filter). Pause keeps `seconds_remaining` / state `paused` for display until reconnect → admin Accept.
+- **build-chiaki-share Testing/Release prompt**: Y=local only; N=next version from live ps5cloud.json, Chromebox client-files upload (zip + versioned zip + manifest), print full JSON to copy. Env: `CLOUDPS_TESTING=1` / `CLOUDPS_RELEASE=1`.
+- **Auto-update**: Launcher uses `ps5cloud.json` `update` block + `/download/update-manifest.json` fallback; no new stack service; Oracle `/download/` already enough. Example JSON in `docs/setup/ps5cloud.json.example`.
+- **Reconnect = admin re-Accept**: Paused lease re-queues as pending with `seconds_remaining` shown to customer; Accept uses banked time + fresh PIN (no auto-resume). Deny clears banked time. Removed Add Manual Host button/F2.
+- **Pause/resume + RemindDialog hide + custom extend**: Client `cleanupLease` with rem>0 sync-POSTs `/pause` (banks seconds; async was racing process exit); `/end` only when rem=0. Sweeper stale heartbeat → pause. Admin set-remaining + custom add minutes on active/paused. RemindDialogs no-op.
 - **E2E double (~12:36)**: Two consecutive Accept→regist→stream→end cycles both PASS (session+login+heartbeat, no 0x80108b13, keys cleared after each end). Confirms stale-key fix.
 - **Fix deployed (stale keys / 0x80108b13)**: PS5 grants omit regist/morning; lease end clears stream keys; Accept needs PIN inputs. Live verify PASS. Unit tests 21 green. Client prefers ephemeral when PIN+account present (rebuild optional; server fix is enough).
 - **E2E retest (~12:21–12:30)**: First retry FAIL — grant reused stored regist/morning; session got `0x80108b13` then lease ended ~30s. Cleared `console_config.rp_regist_key/rp_key` via Chromebox sqlite. Retest: ephemeral regist + upload OK, session/ctrl login + heartbeats, lease stayed active (~15m). Stale stream keys after prior disconnect can break reconnect until cleared/re-registed.

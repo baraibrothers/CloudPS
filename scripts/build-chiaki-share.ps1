@@ -3,17 +3,23 @@
   Install tools/deps (if needed), build chiaki-ng, and package a shareable Windows portable app.
 
 .DESCRIPTION
-  Default behavior:
-    1) Run scripts/build-chiaki-windows-full.ps1 (tools + deps + cmake build)
-    2) Package dist/CloudPS-Win with Qt/runtime DLLs + CloudPS launchers
-    3) Write chiaki-stack/client-files/cloudps-share.zip for Chromebox download page
+  Asks Testing vs Release (unless -Testing / -Release is passed):
+
+  Testing (Y):
+    Build + package locally only. No Chromebox upload, no release JSON.
+
+  Release (N):
+    Bump version to next after live ps5cloud.json, package, write update-manifest,
+    upload zip(+versioned copy)+manifest to Chromebox client-files, then push
+    ps5cloud.json to GitHub Button-config using .github/token.txt (gitignored).
 
   Use -PackageOnly to skip the full bootstrap/build and only package an existing exe.
 #>
 [CmdletBinding()]
 param(
     [string]$SessionServerUrl = "https://cloudps5.knightflix.in",
-    [string]$ConfigUrl = "https://raw.githubusercontent.com/baraibrothers/Button-config/main/Button.json",
+    [string]$ConfigUrl = "https://raw.githubusercontent.com/baraibrothers/Button-config/main/ps5cloud.json",
+    [string]$AppVersion = "",
     [string]$BuildDir = "",
     [string]$OutDir = "",
     [switch]$PackageOnly,
@@ -21,7 +27,9 @@ param(
     [switch]$SkipDeps,
     [switch]$CleanBuild,
     [switch]$SkipZip,
-    [switch]$StaticSessionUrl
+    [switch]$StaticSessionUrl,
+    [switch]$Testing,
+    [switch]$Release
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,14 +59,330 @@ trap {
     break
 }
 
+# ---- Testing vs Release mode ----
+if ($Testing -and $Release) {
+    throw "Pass only one of -Testing or -Release"
+}
+if (-not $Testing -and -not $Release) {
+    if ($env:CLOUDPS_TESTING -eq "1") {
+        $Testing = $true
+    } elseif ($env:CLOUDPS_RELEASE -eq "1") {
+        $Release = $true
+    } elseif ([Environment]::UserInteractive) {
+        Write-Host ""
+        Write-Host "Are you doing testing?" -ForegroundColor Cyan
+        Write-Host "  Y = Testing  — build locally only (no Chromebox upload, no release JSON)"
+        Write-Host "  N = Release  — next version from ps5cloud.json, upload Chromebox, print JSON to copy"
+        $ans = Read-Host "Testing (Y/N)"
+        if ($ans -match '^[Yy]') { $Testing = $true } else { $Release = $true }
+    } else {
+        # Non-interactive default: testing (safer — never push by accident)
+        $Testing = $true
+        Write-Host "Non-interactive: defaulting to -Testing" -ForegroundColor Yellow
+    }
+}
+$IsRelease = [bool]$Release
+$IsTesting = -not $IsRelease
+
 Write-Host "Repo: $RepoRoot"
 Write-Host "BuildDir: $BuildDir"
 Write-Host "OutDir: $OutDir"
 Write-Host "Log: $ChiakiShareLog"
+Write-Host ("Mode: " + $(if ($IsRelease) { "RELEASE" } else { "TESTING (local only)" })) -ForegroundColor $(if ($IsRelease) { "Magenta" } else { "Yellow" })
 if ($StaticSessionUrl) {
     Write-Host "Session server (static): $SessionServerUrl"
 } else {
     Write-Host "Session server: dynamic from $ConfigUrl (fallback $SessionServerUrl)"
+}
+
+function Get-CMakeAppVersion {
+    $cmakeLists = Join-Path $RepoRoot "CMakeLists.txt"
+    $maj = "1"; $min = "10"; $pat = "1"
+    if (Test-Path $cmakeLists) {
+        $cmakeText = Get-Content $cmakeLists -Raw
+        if ($cmakeText -match 'CHIAKI_VERSION_MAJOR\s+(\d+)') { $maj = $Matches[1] }
+        if ($cmakeText -match 'CHIAKI_VERSION_MINOR\s+(\d+)') { $min = $Matches[1] }
+        if ($cmakeText -match 'CHIAKI_VERSION_PATCH\s+(\d+)') { $pat = $Matches[1] }
+    }
+    return "$maj.$min.$pat"
+}
+
+function Get-RemotePs5CloudVersion([string]$url) {
+    try {
+        $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
+        $doc = $resp.Content | ConvertFrom-Json
+        if ($doc.update -and $doc.update.version) { return ([string]$doc.update.version).Trim() }
+        if ($doc.version -and "$($doc.version)" -match '^\d+\.\d+') { return ([string]$doc.version).Trim() }
+    } catch {
+        Write-Warning "Could not read live ps5cloud.json version: $($_.Exception.Message)"
+    }
+    return $null
+}
+
+function Get-NextPatchVersion([string]$current) {
+    $clean = ($current -replace '[^0-9.].*', '').Trim('.')
+    if (-not $clean) { $clean = "0.0.0" }
+    $parts = $clean.Split('.')
+    while ($parts.Count -lt 3) { $parts += "0" }
+    $maj = [int]$parts[0]; $min = [int]$parts[1]; $pat = [int]$parts[2]
+    $pat++
+    return "$maj.$min.$pat"
+}
+
+function Publish-ClientFilesToChromebox {
+    param(
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$VersionedZipName
+    )
+    $hostName = if ($env:CHROMEBOX_HOST) { $env:CHROMEBOX_HOST } else { "192.168.1.7" }
+    $remoteDir = if ($env:CHROMEBOX_REMOTE_DIR) { $env:CHROMEBOX_REMOTE_DIR } else { "/opt/cloudps" }
+    if (-not $env:CHROMEBOX_SSH_PASS) {
+        if (-not [Environment]::UserInteractive) {
+            throw "CHROMEBOX_SSH_PASS required for non-interactive Chromebox upload"
+        }
+        Write-Host "Enter Chromebox SSH password (root@$hostName) — not stored in git:" -ForegroundColor Cyan
+        $secure = Read-Host -AsSecureString "Password"
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try {
+            $env:CHROMEBOX_SSH_PASS = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        } finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        if (-not $env:CHROMEBOX_SSH_PASS) { throw "Chromebox password required for release upload" }
+    }
+
+    # Write a temp .py file — `python -c` via PowerShell strips quotes and breaks the script.
+    $env:CHROMEBOX_HOST = $hostName
+    $env:CHROMEBOX_REMOTE_DIR = $remoteDir
+    $env:CLOUDPS_UPLOAD_ZIP = $ZipPath
+    $env:CLOUDPS_UPLOAD_MANIFEST = $ManifestPath
+    $env:CLOUDPS_UPLOAD_VERSIONED_NAME = $VersionedZipName
+    $pyFile = Join-Path $env:TEMP ("cloudps-upload-client-{0}.py" -f [guid]::NewGuid().ToString("n"))
+    $pyBody = @'
+import os
+import pathlib
+import sys
+
+try:
+    import paramiko
+except ImportError:
+    import subprocess
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "paramiko"])
+    import paramiko
+
+host = os.environ.get("CHROMEBOX_HOST", "192.168.1.7")
+password = os.environ["CHROMEBOX_SSH_PASS"]
+remote = os.environ.get("CHROMEBOX_REMOTE_DIR", "/opt/cloudps").rstrip("/")
+zip_path = pathlib.Path(os.environ["CLOUDPS_UPLOAD_ZIP"])
+manifest_path = pathlib.Path(os.environ["CLOUDPS_UPLOAD_MANIFEST"])
+versioned_name = os.environ["CLOUDPS_UPLOAD_VERSIONED_NAME"]
+files = [
+    (zip_path, f"{remote}/client-files/cloudps-share.zip"),
+    (zip_path, f"{remote}/client-files/{versioned_name}"),
+    (manifest_path, f"{remote}/client-files/update-manifest.json"),
+]
+client = paramiko.SSHClient()
+client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+client.connect(host, username="root", password=password, timeout=25)
+client.exec_command(f"mkdir -p {remote}/client-files")
+sftp = client.open_sftp()
+for local, rem in files:
+    print(f"upload {local.name} -> {rem} ({local.stat().st_size / 1e6:.1f} MB)", flush=True)
+    sftp.put(str(local), rem)
+sftp.close()
+client.close()
+print("chromebox client-files upload ok", flush=True)
+'@
+    try {
+        Set-Content -Path $pyFile -Value $pyBody -Encoding UTF8
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        python $pyFile
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+    } finally {
+        Remove-Item -Force $pyFile -ErrorAction SilentlyContinue
+        Remove-Item Env:CHROMEBOX_SSH_PASS -ErrorAction SilentlyContinue
+        Remove-Item Env:CLOUDPS_UPLOAD_ZIP -ErrorAction SilentlyContinue
+        Remove-Item Env:CLOUDPS_UPLOAD_MANIFEST -ErrorAction SilentlyContinue
+        Remove-Item Env:CLOUDPS_UPLOAD_VERSIONED_NAME -ErrorAction SilentlyContinue
+    }
+    if ($code -ne 0) { throw "Chromebox client-files upload failed (exit $code)" }
+}
+
+function Get-GitHubButtonConfigTokenPath {
+    return (Join-Path $RepoRoot ".github\token.txt")
+}
+
+function Ensure-GitHubButtonConfigTokenFile {
+    <#
+      If .github/token.txt is missing or has no real PAT, create/refresh a stub
+      at that exact path so the operator can paste a token. File is gitignored.
+    #>
+    $tokenPath = Get-GitHubButtonConfigTokenPath
+    $githubDir = Split-Path $tokenPath -Parent
+    New-Item -ItemType Directory -Force -Path $githubDir | Out-Null
+
+    $stub = @"
+# Paste your GitHub PAT on the next line (ghp_… or github_pat_…).
+# Needs Contents: Read and write on baraibrothers/Button-config.
+# This file is gitignored (.github/token.txt) — never commit it.
+# Target: https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/ps5cloud.json
+
+"@
+
+    $exists = Test-Path $tokenPath
+    $raw = if ($exists) { Get-Content -Path $tokenPath -Raw -ErrorAction SilentlyContinue } else { $null }
+    $hasPat = $false
+    if ($raw) {
+        foreach ($line in ($raw -split "`r?`n")) {
+            $line = ($line).Trim()
+            if (-not $line -or $line.StartsWith("#")) { continue }
+            if ($line -match '^(ghp_|github_pat_)' -or $line -match '(?i)^(?:token|github_token|pat)\s*=\s*.+') {
+                $hasPat = $true
+                break
+            }
+            # Non-comment non-empty line counts as "user pasted something"
+            $hasPat = $true
+            break
+        }
+    }
+
+    if (-not $exists) {
+        [System.IO.File]::WriteAllText($tokenPath, $stub)
+        Write-Host ""
+        Write-Host "CREATED $tokenPath" -ForegroundColor Yellow
+        Write-Host "  Paste a GitHub PAT into that file, then re-run Release." -ForegroundColor Yellow
+        Write-Host "  File is gitignored — will not be committed." -ForegroundColor Yellow
+        return $false
+    }
+
+    if (-not $hasPat) {
+        # Keep file, rewrite stub so instructions are visible (empty / comments-only).
+        [System.IO.File]::WriteAllText($tokenPath, $stub)
+        Write-Host ""
+        Write-Host "EMPTY TOKEN: $tokenPath has no PAT yet." -ForegroundColor Yellow
+        Write-Host "  Paste a GitHub PAT into that file, then re-run Release." -ForegroundColor Yellow
+        Write-Host "  File is gitignored — will not be committed." -ForegroundColor Yellow
+        return $false
+    }
+    return $true
+}
+
+function Get-GitHubButtonConfigToken {
+    $null = Ensure-GitHubButtonConfigTokenFile
+    $tokenPath = Get-GitHubButtonConfigTokenPath
+    if (Test-Path $tokenPath) {
+        $t = (Get-Content -Path $tokenPath -Raw -ErrorAction SilentlyContinue)
+        if ($t) {
+            $t = $t.Trim()
+            # Allow "token=..." or bare PAT lines; ignore comments
+            foreach ($line in ($t -split "`r?`n")) {
+                $line = $line.Trim()
+                if (-not $line -or $line.StartsWith("#")) { continue }
+                if ($line -match '^(ghp_|github_pat_)') { return $line }
+                if ($line -match '(?i)^(?:token|github_token|pat)\s*=\s*(.+)$') { return $Matches[1].Trim() }
+                # Ignore placeholder example text
+                if ($line -match 'REPLACE_ME|YOUR_TOKEN') { continue }
+                return $line
+            }
+        }
+    }
+    foreach ($envName in @("BUTTON_CONFIG_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")) {
+        $v = [Environment]::GetEnvironmentVariable($envName)
+        if ($v -and $v.Trim()) { return $v.Trim() }
+    }
+    return $null
+}
+
+function Publish-Ps5CloudJsonToGitHub {
+    param(
+        [Parameter(Mandatory = $true)][string]$JsonBody,
+        [Parameter(Mandatory = $true)][string]$AppVersion,
+        [string]$Owner = "baraibrothers",
+        [string]$Repo = "Button-config",
+        [string]$Path = "ps5cloud.json",
+        [string]$Branch = "main"
+    )
+    $tokenPath = Get-GitHubButtonConfigTokenPath
+    $token = Get-GitHubButtonConfigToken
+    if (-not $token) {
+        Write-Host ""
+        Write-Host "GitHub push SKIPPED: no usable token in $tokenPath (or env)." -ForegroundColor Yellow
+        Write-Host "  1) Open $tokenPath" -ForegroundColor Yellow
+        Write-Host "  2) Paste a PAT with contents:write on $Owner/$Repo" -ForegroundColor Yellow
+        Write-Host "  3) Re-run Release (Testing N)" -ForegroundColor Yellow
+        Write-Host "Target: https://raw.githubusercontent.com/$Owner/$Repo/refs/heads/$Branch/$Path" -ForegroundColor Yellow
+        return $false
+    }
+
+    $apiBase = "https://api.github.com/repos/$Owner/$Repo/contents/$Path"
+    $headers = @{
+        Authorization = "Bearer $token"
+        Accept        = "application/vnd.github+json"
+        "User-Agent"  = "cloudps-build-chiaki-share"
+        "X-GitHub-Api-Version" = "2022-11-28"
+    }
+
+    $existingSha = $null
+    try {
+        $existing = Invoke-RestMethod -Method Get -Uri "$apiBase?ref=$Branch" -Headers $headers -TimeoutSec 30
+        $existingSha = $existing.sha
+    } catch {
+        $status = $null
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        if ($status -ne 404) {
+            throw "Failed to read GitHub $Path : $($_.Exception.Message)"
+        }
+    }
+
+    # Normalize JSON (no BOM) then base64 for Contents API
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($JsonBody.Trim() + "`n"))
+    $contentB64 = [Convert]::ToBase64String($bytes)
+    $payload = @{
+        message = "chore(cloudps): publish ps5cloud.json $AppVersion"
+        content = $contentB64
+        branch  = $Branch
+    }
+    if ($existingSha) { $payload.sha = $existingSha }
+
+    $body = $payload | ConvertTo-Json -Compress
+    Write-Host "Pushing ps5cloud.json $AppVersion to $Owner/$Repo ($Branch)..." -ForegroundColor Magenta
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Stop"
+    try {
+        $resp = Invoke-RestMethod -Method Put -Uri $apiBase -Headers $headers -Body $body -ContentType "application/json; charset=utf-8" -TimeoutSec 60
+    } catch {
+        throw "GitHub Contents API update failed: $($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $html = $resp.content.html_url
+    Write-Host "GitHub updated: $html" -ForegroundColor Green
+    Write-Host "Raw URL: https://raw.githubusercontent.com/$Owner/$Repo/refs/heads/$Branch/$Path" -ForegroundColor Green
+    return $true
+}
+
+# Resolve package version early (release bumps from live JSON).
+if (-not $AppVersion) {
+    if ($IsRelease) {
+        $liveVer = Get-RemotePs5CloudVersion $ConfigUrl
+        if (-not $liveVer) {
+            # Prefer /refs/heads/main/ if /main/ failed or lagged
+            $liveVer = Get-RemotePs5CloudVersion "https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/ps5cloud.json"
+        }
+        if ($liveVer) {
+            $AppVersion = Get-NextPatchVersion $liveVer
+            Write-Host "Live ps5cloud.json update.version=$liveVer -> release AppVersion=$AppVersion" -ForegroundColor Magenta
+        } else {
+            $AppVersion = Get-NextPatchVersion (Get-CMakeAppVersion)
+            Write-Warning "Using next patch from CMake as AppVersion=$AppVersion (live JSON unavailable)"
+        }
+    } else {
+        $AppVersion = Get-CMakeAppVersion
+        Write-Host "Testing package version (CMake): $AppVersion"
+    }
 }
 
 function Find-ChiakiExe {
@@ -266,6 +590,14 @@ $resolveCfgSrc = Join-Path $PSScriptRoot "resolve-chiaki-config.ps1"
 if (Test-Path $resolveCfgSrc) {
     Copy-Item $resolveCfgSrc (Join-Path $OutDir "resolve-chiaki-config.ps1") -Force
 }
+$autoUpdateSrc = Join-Path $PSScriptRoot "cloudps-auto-update.ps1"
+if (Test-Path $autoUpdateSrc) {
+    Copy-Item $autoUpdateSrc (Join-Path $OutDir "cloudps-auto-update.ps1") -Force
+}
+
+# Local version stamp for auto-update comparisons (resolved earlier for release bump).
+Set-Content -Path (Join-Path $OutDir "version.txt") -Value $AppVersion -Encoding ASCII
+Write-Host "Package version: $AppVersion"
 
 if ($StaticSessionUrl) {
     $launcherNormal = @"
@@ -296,8 +628,7 @@ start "" "%~dp0CloudPS.exe" --opengl --session-server "$SessionServerUrl" %*
 "@
     $readmeSessionLine = "Session server (static): $SessionServerUrl"
 } else {
-    # Dynamic: fetch session URL from shared Button.json at launch
-    # Write URL to a temp file (avoids cmd `for /f` backticks, which PowerShell here-strings eat).
+    # Dynamic: auto-update from ps5cloud.json, then launch with resolved session URL.
     $launcherNormal = @"
 @echo off
 setlocal
@@ -309,22 +640,18 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Resolving session server from remote config...
-set "SESSION_URL_FILE=%TEMP%\chiaki-session-url.txt"
+echo Checking for CloudPS updates...
+set "SESSION_URL_FILE=%TEMP%\cloudps-session-url.txt"
 del /q "%SESSION_URL_FILE%" 2>nul
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0resolve-chiaki-config.ps1" -ConfigUrl "$ConfigUrl" -FallbackUrl "$SessionServerUrl" -OutFile "%SESSION_URL_FILE%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0cloudps-auto-update.ps1" -AppDir "%~dp0" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
 if errorlevel 1 (
-  echo Failed to resolve session server URL.
-  pause
-  exit /b 1
+  echo Update/config step failed — trying launch with fallback URL.
+  set "SESSION_URL=$SessionServerUrl"
+) else (
+  set /p SESSION_URL=<"%SESSION_URL_FILE%"
 )
-set /p SESSION_URL=<"%SESSION_URL_FILE%"
 del /q "%SESSION_URL_FILE%" 2>nul
-if not defined SESSION_URL (
-  echo Failed to resolve session server URL.
-  pause
-  exit /b 1
-)
+if not defined SESSION_URL set "SESSION_URL=$SessionServerUrl"
 echo Session server: %SESSION_URL%
 start "" "%~dp0CloudPS.exe" --session-server "%SESSION_URL%" %*
 "@
@@ -339,29 +666,26 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Resolving session server from remote config...
-set "SESSION_URL_FILE=%TEMP%\chiaki-session-url.txt"
+echo Checking for CloudPS updates...
+set "SESSION_URL_FILE=%TEMP%\cloudps-session-url.txt"
 del /q "%SESSION_URL_FILE%" 2>nul
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0resolve-chiaki-config.ps1" -ConfigUrl "$ConfigUrl" -FallbackUrl "$SessionServerUrl" -OutFile "%SESSION_URL_FILE%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0cloudps-auto-update.ps1" -AppDir "%~dp0" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
 if errorlevel 1 (
-  echo Failed to resolve session server URL.
-  pause
-  exit /b 1
+  echo Update/config step failed — trying launch with fallback URL.
+  set "SESSION_URL=$SessionServerUrl"
+) else (
+  set /p SESSION_URL=<"%SESSION_URL_FILE%"
 )
-set /p SESSION_URL=<"%SESSION_URL_FILE%"
 del /q "%SESSION_URL_FILE%" 2>nul
-if not defined SESSION_URL (
-  echo Failed to resolve session server URL.
-  pause
-  exit /b 1
-)
+if not defined SESSION_URL set "SESSION_URL=$SessionServerUrl"
 echo Session server: %SESSION_URL%
 start "" "%~dp0CloudPS.exe" --opengl --session-server "%SESSION_URL%" %*
 "@
     $readmeSessionLine = @"
-Session server: resolved at launch from
+Session server + auto-update: resolved at launch from
   $ConfigUrl
 Fallback if offline: $SessionServerUrl
+Package version: $AppVersion
 "@
 }
 
@@ -378,11 +702,12 @@ Launch (use the .bat, not CloudPS.exe alone):
   CloudPS-OpenGL.bat    (OpenGL)
 
 On first launch the .bat installs/starts Tailscale if needed (UAC may appear),
-resolves the session server URL from the shared Knightflix config JSON,
-then CloudPS joins with an auth key from the session server.
+checks ps5cloud.json for a newer package (downloads + applies, then launches),
+resolves the session server URL, then CloudPS joins with an auth key from the
+session server.
 
-Edit chiaki.sessionServerUrl in Button.json to change the endpoint without
-rebuilding this client.
+Edit cloudps.* / update.* in Button-config ps5cloud.json to change endpoints
+or publish a new client version without touching every PC by hand.
 "@
 Set-Content -Path (Join-Path $OutDir "README.txt") -Value $readme -Encoding UTF8
 
@@ -416,24 +741,85 @@ if ($HadOldBuild) {
 Rename-Item -Path $OutDir -NewName (Split-Path $OutDirFinal -Leaf)
 $OutDir = $OutDirFinal
 
+$sha = $null
+$zipBytes = 0
+$manifestPath = Join-Path $ClientFiles "update-manifest.json"
+$ps5cloudOutPath = Join-Path $RepoRoot "dist\ps5cloud.release.json"
+$versionedZipName = "cloudps-share-$AppVersion.zip"
+
 if (-not $SkipZip) {
-    if (Test-Path $ShareZip) {
-        Write-Host "Removing old zip: $ShareZip"
-        Remove-Item -Force $ShareZip
-        Write-Host "Old zip deleted."
+    # Replace final zip atomically when possible; retry if antivirus / explorer / prior upload holds the file.
+    $replaced = $false
+    for ($attempt = 1; $attempt -le 8; $attempt++) {
+        try {
+            if (Test-Path $ShareZip) {
+                Write-Host "Removing old zip: $ShareZip (attempt $attempt)"
+                Remove-Item -LiteralPath $ShareZip -Force -ErrorAction Stop
+                Write-Host "Old zip deleted."
+            }
+            Rename-Item -LiteralPath $ZipStaged -NewName (Split-Path $ShareZip -Leaf) -ErrorAction Stop
+            $replaced = $true
+            break
+        } catch {
+            if ($attempt -ge 8) {
+                Write-Warning "Direct replace failed ($($_.Exception.Message)); copying staged zip over target."
+                Copy-Item -LiteralPath $ZipStaged -Destination $ShareZip -Force
+                Remove-Item -LiteralPath $ZipStaged -Force -ErrorAction SilentlyContinue
+                $replaced = $true
+                break
+            }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
     }
-    Rename-Item -Path $ZipStaged -NewName (Split-Path $ShareZip -Leaf)
+    if (-not $replaced) { throw "Could not finalize $ShareZip" }
     Write-Host "Wrote $ShareZip"
+
+    $sha = (Get-FileHash -Algorithm SHA256 -Path $ShareZip).Hash.ToLowerInvariant()
+    $zipBytes = (Get-Item $ShareZip).Length
+
+    if ($IsRelease) {
+        # Mirror manifest for auto-update fallback (served by client-dist / Oracle /download/).
+        $manifest = [ordered]@{
+            version            = $AppVersion
+            packageUrl         = ($SessionServerUrl.TrimEnd('/') + "/download/cloudps-share.zip")
+            packageSha256      = $sha
+            packageSizeBytes   = $zipBytes
+            sessionServerUrl   = $SessionServerUrl.TrimEnd('/')
+            publishedAt        = (Get-Date).ToUniversalTime().ToString("o")
+            configUrlHint      = $ConfigUrl
+        }
+        $manifestJson = ($manifest | ConvertTo-Json -Depth 5)
+        # UTF-8 without BOM — BOM broke some clients reading update-manifest.json
+        [System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`n")
+        Write-Host "Wrote $manifestPath"
+
+        $versionedLocal = Join-Path $ClientFiles $versionedZipName
+        Copy-Item $ShareZip $versionedLocal -Force
+        Write-Host "Wrote versioned zip: $versionedLocal"
+
+        Write-Host ""
+        Write-Host "Uploading client package to Chromebox (release)..." -ForegroundColor Magenta
+        Publish-ClientFilesToChromebox -ZipPath $ShareZip -ManifestPath $manifestPath -VersionedZipName $versionedZipName
+    } else {
+        Write-Host "Testing mode: skipped update-manifest.json and Chromebox upload." -ForegroundColor Yellow
+        if (Test-Path $manifestPath) {
+            Write-Host "Leaving existing $manifestPath untouched."
+        }
+    }
 }
 
 $OutDirAbs = (Resolve-Path $OutDir).Path
 $ShareZipAbs = if (-not $SkipZip -and (Test-Path $ShareZip)) { (Resolve-Path $ShareZip).Path } else { $ShareZip }
 $marker = Join-Path $RepoRoot "dist\last-chiaki-share-locations.txt"
 New-Item -ItemType Directory -Force -Path (Split-Path $marker -Parent) | Out-Null
-@(
+$markerLines = @(
+    "MODE=$(if ($IsRelease) { 'release' } else { 'testing' })"
+    "VERSION=$AppVersion"
     "NEW_BUILD=$OutDirAbs"
     "ZIP=$ShareZipAbs"
-) | Set-Content -Path $marker -Encoding ASCII
+)
+if ($sha) { $markerLines += "SHA256=$sha" }
+$markerLines | Set-Content -Path $marker -Encoding ASCII
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
@@ -443,7 +829,54 @@ if (-not $SkipZip) {
     Write-Host " ZIP LOCATION:" -ForegroundColor Green
     Write-Host "   $ShareZipAbs" -ForegroundColor Yellow
 }
+Write-Host " MODE: $(if ($IsRelease) { 'RELEASE' } else { 'TESTING' })" -ForegroundColor $(if ($IsRelease) { "Magenta" } else { "Yellow" })
+Write-Host " VERSION: $AppVersion" -ForegroundColor Yellow
 Write-Host "============================================================" -ForegroundColor Green
-Write-Host "Next: scripts\push-chiaki-stack.bat"
+
+if ($IsRelease -and $sha) {
+    $ps5cloud = [ordered]@{
+        version = 1
+        cloudps = [ordered]@{
+            enabled          = $true
+            sessionServerUrl = $SessionServerUrl.TrimEnd('/')
+            downloadUrl      = ($SessionServerUrl.TrimEnd('/') + "/download/")
+            captureUrl       = ($SessionServerUrl.TrimEnd('/') + "/capture/")
+        }
+        update = [ordered]@{
+            enabled            = $true
+            version            = $AppVersion
+            channel            = "stable"
+            mandatory          = $true
+            packageUrl         = ($SessionServerUrl.TrimEnd('/') + "/download/cloudps-share.zip")
+            packageSha256      = $sha
+            packageSizeBytes   = $zipBytes
+            minLauncherVersion = "1.0.0"
+            releaseNotes       = "CloudPS $AppVersion"
+            checkUrl           = "https://raw.githubusercontent.com/baraibrothers/Button-config/main/ps5cloud.json"
+        }
+    }
+    $ps5cloudJson = ($ps5cloud | ConvertTo-Json -Depth 6)
+    # UTF-8 without BOM for GitHub + clients
+    [System.IO.File]::WriteAllText($ps5cloudOutPath, $ps5cloudJson.Trim() + "`n")
+    Write-Host ""
+    Write-Host "======== ps5cloud.json (release) ========" -ForegroundColor Magenta
+    Write-Host $ps5cloudJson
+    Write-Host "======== saved: $ps5cloudOutPath ========" -ForegroundColor Magenta
+    Write-Host ""
+    $pushed = Publish-Ps5CloudJsonToGitHub -JsonBody $ps5cloudJson -AppVersion $AppVersion
+    if (-not $pushed) {
+        Write-Host "Manual fallback: paste the JSON above into Button-config/ps5cloud.json" -ForegroundColor Yellow
+    }
+    Write-Host ""
+    Write-Host "Chromebox now has:" -ForegroundColor Cyan
+    Write-Host "  /opt/cloudps/client-files/cloudps-share.zip"
+    Write-Host "  /opt/cloudps/client-files/$versionedZipName"
+    Write-Host "  /opt/cloudps/client-files/update-manifest.json"
+} elseif ($IsTesting) {
+    Write-Host ""
+    Write-Host "Testing build ready. Launch: $OutDirAbs\CloudPS.bat" -ForegroundColor Yellow
+    Write-Host "No Chromebox upload and no ps5cloud.json to publish."
+}
+
 Write-Host "Log: $ChiakiShareLog"
 try { Stop-Transcript | Out-Null } catch { }
