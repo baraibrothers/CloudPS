@@ -76,6 +76,7 @@ private:
 		Request,
 		Heartbeat,
 		End,
+		Pause,
 		Status,
 		RegistKeys,
 	};

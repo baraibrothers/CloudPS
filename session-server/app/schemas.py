@@ -159,6 +159,12 @@ class ExtendRequest(BaseModel):
     extra_minutes: int = Field(ge=1, le=24 * 60)
 
 
+class SetRemainingRequest(BaseModel):
+    """Absolute remaining minutes for an active or paused lease."""
+
+    minutes: int = Field(ge=1, le=24 * 60)
+
+
 class LeaseOut(BaseModel):
     lease_id: str
     device_id: str

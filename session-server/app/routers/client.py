@@ -30,6 +30,7 @@ from app.services import (
     end_lease,
     get_or_create_console,
     heartbeat_lease,
+    pause_lease,
     pick_available_console,
     register_device,
     request_session,
@@ -260,6 +261,35 @@ def sessions_heartbeat(
     )
 
 
+@router.post("/sessions/{lease_id}/pause")
+async def sessions_pause(
+    lease_id: str,
+    db: Session = Depends(get_db),
+    ts: TailscaleClient = Depends(get_tailscale),
+    device: Device = Depends(get_current_device),
+):
+    """Client disconnect with time left — bank remaining seconds for later resume."""
+    lease = db.get(Lease, lease_id)
+    if not lease or lease.device_id != device.id:
+        raise HTTPException(status_code=404, detail="lease not found")
+    if lease.status == LeaseStatus.paused:
+        return {
+            "ok": True,
+            "lease_id": lease_id,
+            "status": lease.status.value,
+            "remaining_seconds": int(lease.remaining_seconds or 0),
+        }
+    if lease.status != LeaseStatus.active:
+        raise HTTPException(status_code=409, detail="lease not active")
+    await pause_lease(db, ts, lease, actor=device.system_username)
+    return {
+        "ok": True,
+        "lease_id": lease_id,
+        "status": lease.status.value,
+        "remaining_seconds": int(lease.remaining_seconds or 0),
+    }
+
+
 @router.post("/sessions/{lease_id}/end")
 async def sessions_end(
     lease_id: str,
@@ -267,6 +297,7 @@ async def sessions_end(
     ts: TailscaleClient = Depends(get_tailscale),
     device: Device = Depends(get_current_device),
 ):
+    """Fully end the lease (time used up or explicit end). Does not bank remaining time."""
     lease = db.get(Lease, lease_id)
     if not lease or lease.device_id != device.id:
         raise HTTPException(status_code=404, detail="lease not found")

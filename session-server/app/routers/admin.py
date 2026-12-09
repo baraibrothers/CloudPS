@@ -20,6 +20,7 @@ from app.schemas import (
     DeviceInfo,
     ExtendRequest,
     LeaseOut,
+    SetRemainingRequest,
     TailscaleSettingsIn,
     TailscaleSettingsOut,
 )
@@ -40,10 +41,13 @@ from app.services import (
     get_or_create_console,
     get_or_create_server_settings,
     list_consoles,
+    paused_leases,
     pending_leases,
     refresh_all_console_reachability,
     resolve_tailscale_config,
+    resume_lease,
     seconds_remaining,
+    set_lease_remaining,
 )
 from app.tailscale import TailscaleClient
 
@@ -124,6 +128,12 @@ templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent
 def _lease_out(db: Session, lease: Lease) -> LeaseOut:
     device = db.get(Device, lease.device_id)
     cons = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
+    if lease.status == LeaseStatus.active:
+        rem = seconds_remaining(lease.ends_at)
+    elif lease.status == LeaseStatus.paused:
+        rem = int(lease.remaining_seconds or 0)
+    else:
+        rem = 0
     return LeaseOut(
         lease_id=lease.id,
         device_id=lease.device_id,
@@ -132,7 +142,7 @@ def _lease_out(db: Session, lease: Lease) -> LeaseOut:
         starts_at=lease.starts_at,
         ends_at=lease.ends_at,
         assigned_hostname=lease.assigned_hostname,
-        seconds_remaining=seconds_remaining(lease.ends_at) if lease.status == LeaseStatus.active else 0,
+        seconds_remaining=rem,
         console_id=lease.console_id,
         console_nickname=cons.nickname if cons else "",
         console_kind=(cons.kind if cons else "") or "",
@@ -405,6 +415,22 @@ async def admin_extend(lease_id: str, body: ExtendRequest, db: Session = Depends
     return _lease_out(db, lease)
 
 
+@router.post(
+    "/v1/admin/leases/{lease_id}/set-remaining",
+    response_model=LeaseOut,
+    dependencies=[Depends(require_admin)],
+)
+async def admin_set_remaining(lease_id: str, body: SetRemainingRequest, db: Session = Depends(get_db)):
+    lease = db.get(Lease, lease_id)
+    if not lease:
+        raise HTTPException(status_code=404, detail="lease not found")
+    try:
+        lease = await set_lease_remaining(db, lease, body.minutes, actor="admin")
+    except NotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _lease_out(db, lease)
+
+
 @router.post("/v1/admin/leases/{lease_id}/approve", response_model=LeaseOut, dependencies=[Depends(require_admin)])
 async def admin_approve_lease(
     lease_id: str,
@@ -489,6 +515,7 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
     lease = active_lease(db)
     lease_view = _lease_out(db, lease) if lease else None
     pending_views = [_lease_out(db, p) for p in pending_leases(db)]
+    paused_views = [_lease_out(db, p) for p in paused_leases(db)]
     devices = db.scalars(select(Device).order_by(Device.created_at.desc()).limit(20)).all()
     audits = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(20)).all()
     return templates.TemplateResponse(
@@ -501,6 +528,7 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
             "ts_mock_mode": mock_mode,
             "lease": lease_view,
             "pending_leases": pending_views,
+            "paused_leases": paused_views,
             "devices": devices,
             "audits": audits,
         },
@@ -607,6 +635,37 @@ async def admin_extend_form(lease_id: str, db: Session = Depends(get_db), extra_
         try:
             await extend_lease(db, lease, extra_minutes, actor="admin")
         except NotFoundError:
+            pass
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/leases/{lease_id}/set-remaining", dependencies=[Depends(require_admin)])
+async def admin_set_remaining_form(
+    lease_id: str,
+    db: Session = Depends(get_db),
+    minutes: int = Form(60),
+):
+    lease = db.get(Lease, lease_id)
+    if lease:
+        try:
+            await set_lease_remaining(db, lease, minutes, actor="admin")
+        except NotFoundError:
+            pass
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/leases/{lease_id}/resume", dependencies=[Depends(require_admin)])
+async def admin_resume_form(
+    lease_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    ts: TailscaleClient = Depends(get_tailscale),
+):
+    lease = db.get(Lease, lease_id)
+    if lease:
+        try:
+            await resume_lease(db, settings, ts, lease, actor="admin")
+        except (BusyError, ConfigError, NotFoundError, CaptureError):
             pass
     return RedirectResponse(url="/", status_code=303)
 

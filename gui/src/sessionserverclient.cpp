@@ -4,12 +4,14 @@
 #include <settings.h>
 
 #include <QCryptographicHash>
+#include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSysInfo>
+#include <QTimer>
 #include <QUrl>
 #include <QLoggingCategory>
 #include <QThread>
@@ -131,8 +133,23 @@ void SessionServerClient::cleanupLease(bool notify_server)
 
 	if(notify_server && !lease_id_.isEmpty() && !device_token_.isEmpty() && !base_url_.isEmpty())
 	{
-		pending_ = Pending::End;
-		postJson(QStringLiteral("/v1/sessions/%1/end").arg(lease_id_), QByteArrayLiteral("{}"), Pending::End, true);
+		// Time left → pause (bank remaining). Time exhausted → end permanently.
+		// Must be synchronous: aboutToQuit / force-close exits before async posts finish.
+		const QString path = seconds_remaining_ > 0
+			? QStringLiteral("/v1/sessions/%1/pause").arg(lease_id_)
+			: QStringLiteral("/v1/sessions/%1/end").arg(lease_id_);
+		QUrl url(base_url_ + path);
+		QNetworkRequest req(url);
+		req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+		req.setRawHeader("X-Device-Token", device_token_.toUtf8());
+		req.setTransferTimeout(4000);
+		QNetworkReply *reply = nam_->post(req, QByteArrayLiteral("{}"));
+		QEventLoop loop;
+		QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+		QTimer::singleShot(4500, &loop, &QEventLoop::quit);
+		loop.exec();
+		reply->deleteLater();
+		pending_ = Pending::None;
 	}
 
 	// Always disconnect Tailscale when the lease ends or Chiaki quits — stay offline
@@ -247,7 +264,7 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 	const QJsonDocument doc = QJsonDocument::fromJson(raw, &perr);
 	const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
 
-	if(pending == Pending::End || pending == Pending::RegistKeys)
+	if(pending == Pending::End || pending == Pending::Pause || pending == Pending::RegistKeys)
 		return;
 
 	if(reply->error() != QNetworkReply::NoError && status == 0)
@@ -304,9 +321,21 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 		{
 			if(status == 409 || status == 404)
 			{
-				setState(QStringLiteral("ended"), tr("Lease ended by server"));
+				const QString detail = obj.value(QStringLiteral("detail")).toString();
 				cleanupLease(false);
-				emit leaseRevoked();
+				if(detail.contains(QStringLiteral("paused"), Qt::CaseInsensitive))
+				{
+					setState(QStringLiteral("paused"),
+						tr("Session paused — remaining time saved. Request again to continue."));
+					emit fatalError(
+						tr("Session paused"),
+						tr("Your connection dropped. Remaining time was saved — request a session again to continue."));
+				}
+				else
+				{
+					setState(QStringLiteral("ended"), tr("Lease ended by server"));
+					emit leaseRevoked();
+				}
 				return;
 			}
 			if(status == 200)

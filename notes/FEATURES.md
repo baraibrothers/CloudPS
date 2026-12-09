@@ -2,6 +2,13 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-09 — Pause/resume leases + hide RemindDialog + custom admin time
+
+- **What**: (1) CloudPS hides all Steam/PSN `RemindDialog` prompts. (2) Disconnect with time left → `POST /pause` banks `remaining_seconds` and frees the console; reconnect `POST /sessions/request` auto-resumes without a second Accept; stale heartbeats pause instead of revoke. (3) Client still reminds at 10/5/2/1 min (“reach out to admin to increase time”). (4) Dashboard/API: add any minutes, set absolute remaining, paused-leases card (+ resume/revoke).
+- **Why**: Proper time utilization on drop/reconnect; admins need arbitrary extend amounts; RemindDialogs are not part of CloudPS UX.
+- **Paths**: `gui/src/qml/Main.qml`, `MainView.qml`, `sessionserverclient.*`, `qmlbackend.cpp`; `session-server` models/services/client/admin/dashboard/database/tests.
+- **Needs**: none — built, deployed, API E2E×2 + client pause/resume E2E×2 PASS.
+
 ## 2026-12-09 — Never reuse PS5 regist/morning across leases
 
 - **What**: PS5 grants always omit `regist_key`/`morning` so CloudPS ephemeral-regists every Accept. Lease end clears stored stream keys. Accept requires host+account+PIN (not stale keys). Client forces ephemeral regist when PIN+Account-ID are present.

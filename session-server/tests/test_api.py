@@ -185,6 +185,58 @@ def test_end_session(client: TestClient, registered_device: dict):
     assert client.get("/v1/sessions/status").json()["busy"] is False
 
 
+def test_pause_banks_time_and_resume_on_request(client: TestClient, registered_device: dict, db: Session):
+    """Disconnect pauses the timer; reconnect resumes remaining allocation without re-Accept."""
+    token = registered_device["token"]
+    granted = _request_and_approve(client, token, minutes=30)
+    lease_id = granted["lease_id"]
+    before = client.post(f"/v1/sessions/{lease_id}/heartbeat", headers=_auth(token)).json()
+    rem_before = before["seconds_remaining"]
+    assert rem_before > 0
+
+    pause = client.post(f"/v1/sessions/{lease_id}/pause", headers=_auth(token))
+    assert pause.status_code == 200, pause.text
+    body = pause.json()
+    assert body["status"] == "paused"
+    assert body["remaining_seconds"] > 0
+    assert body["remaining_seconds"] <= rem_before
+    assert client.get("/v1/sessions/status").json()["busy"] is False
+
+    lease = db.get(Lease, lease_id)
+    assert lease is not None
+    assert lease.status == LeaseStatus.paused
+    banked = int(lease.remaining_seconds or 0)
+    assert banked > 0
+
+    # Admin can set absolute remaining on paused lease
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    set_rem = client.post(f"/v1/admin/leases/{lease_id}/set-remaining", json={"minutes": 12})
+    assert set_rem.status_code == 200, set_rem.text
+    assert set_rem.json()["status"] == "paused"
+    assert 11 * 60 <= set_rem.json()["seconds_remaining"] <= 12 * 60
+
+    # Reconnect resumes automatically
+    resumed = client.post("/v1/sessions/request", headers=_auth(token))
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["lease_id"] == lease_id
+    db.refresh(lease)
+    assert lease.status == LeaseStatus.active
+    assert seconds_remaining(lease.ends_at) <= 12 * 60
+    assert seconds_remaining(lease.ends_at) >= 11 * 60
+
+
+def test_admin_set_remaining_active(client: TestClient, registered_device: dict):
+    granted = _request_and_approve(client, registered_device["token"], minutes=30)
+    lease_id = granted["lease_id"]
+    assert client.post("/v1/admin/login", json={"password": "test-admin"}).status_code == 200
+    set_rem = client.post(f"/v1/admin/leases/{lease_id}/set-remaining", json={"minutes": 7})
+    assert set_rem.status_code == 200
+    assert 6 * 60 <= set_rem.json()["seconds_remaining"] <= 7 * 60
+    page = client.get("/")
+    assert b"Set remaining" in page.content or b"set-remaining" in page.content
+    assert b"Paused leases" in page.content
+
+
 def test_grant_ignores_stored_stream_keys_and_end_clears_them(
     client: TestClient, registered_device: dict, db: Session
 ):

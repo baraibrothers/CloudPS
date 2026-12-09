@@ -16,6 +16,7 @@
 - [ ] `chiaki-ng.exe --opengl --session-server http://192.168.1.7:18080`
 - [ ] First launch shows assigned username
 - [ ] Second PC while busy shows countdown
-- [ ] Admin +15/+30 extends; heartbeat picks up new `ends_at`
-- [ ] Admin revoke disconnects client
+- [ ] Admin +15/+30 / custom add / set-remaining; heartbeat picks up new `ends_at`
+- [ ] Disconnect pauses timer (banked remaining); reconnect resumes without re-Accept
+- [ ] Admin revoke disconnects client (discards banked time)
 - [ ] Confirm `%APPDATA%\Chiaki\Chiaki.conf` has no server regist/morning/Tailscale auth keys

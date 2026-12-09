@@ -380,6 +380,27 @@ def pending_leases(db: Session) -> list[Lease]:
     )
 
 
+def paused_leases(db: Session) -> list[Lease]:
+    return list(
+        db.scalars(
+            select(Lease)
+            .where(Lease.status == LeaseStatus.paused)
+            .where(Lease.remaining_seconds > 0)
+            .order_by(Lease.created_at.desc())
+        ).all()
+    )
+
+
+def paused_lease_for_device(db: Session, device_id: str) -> Lease | None:
+    return db.scalar(
+        select(Lease)
+        .where(Lease.device_id == device_id)
+        .where(Lease.status == LeaseStatus.paused)
+        .where(Lease.remaining_seconds > 0)
+        .order_by(Lease.created_at.desc())
+    )
+
+
 def blocking_lease(db: Session) -> Lease | None:
     """Legacy helper: any active/pending lease (status page 'busy' if nothing free).
 
@@ -409,9 +430,10 @@ async def request_session(
 
     Flow: pick free+online console → pending (waiting for admin minutes) → approve.
     Does NOT capture PIN or hand Tailscale keys — that happens on admin approve.
-    """
-    del ts  # keys handed only on approve
 
+    If this device already has a paused lease with remaining time, resume it when
+    the console is free (no second Accept required).
+    """
     # Same device already has active/pending → return it
     mine_active = db.scalar(
         select(Lease)
@@ -429,6 +451,10 @@ async def request_session(
     )
     if mine_pending:
         return mine_pending
+
+    mine_paused = paused_lease_for_device(db, device.id)
+    if mine_paused:
+        return await resume_lease(db, settings, ts, mine_paused, actor=device.system_username)
 
     try:
         console = pick_available_console(db, settings, refresh=True)
@@ -575,6 +601,24 @@ async def deny_lease(
     db.commit()
 
 
+def _clear_ps5_stream_keys(db: Session, lease: Lease, *, actor: str) -> None:
+    """Drop ephemeral PS5 regist/morning so the next connect cannot reuse stale keys."""
+    if not lease.console_id:
+        return
+    console = db.get(ConsoleConfig, lease.console_id)
+    if not console or (console.kind or ConsoleKind.ps5.value) != ConsoleKind.ps5.value:
+        return
+    if console.rp_regist_key or console.rp_key:
+        console.rp_regist_key = ""
+        console.rp_key = ""
+        audit(
+            db,
+            "console_stream_keys_cleared",
+            f"lease={lease.id} console={console.id}",
+            actor=actor,
+        )
+
+
 async def end_lease(
     db: Session,
     ts: TailscaleClient,
@@ -585,35 +629,167 @@ async def end_lease(
 ) -> None:
     if lease.status == LeaseStatus.pending:
         lease.status = status if status != LeaseStatus.ended else LeaseStatus.revoked
+        lease.remaining_seconds = 0
         take_auth_key(lease.id)
         audit(db, f"lease_{lease.status.value}", f"lease={lease.id}", actor=actor)
+        db.commit()
+        return
+    if lease.status == LeaseStatus.paused:
+        lease.status = status
+        lease.remaining_seconds = 0
+        take_auth_key(lease.id)
+        _clear_ps5_stream_keys(db, lease, actor=actor)
+        audit(db, f"lease_{status.value}", f"lease={lease.id}", actor=actor)
         db.commit()
         return
     if lease.status != LeaseStatus.active:
         return
     lease.status = status
+    lease.remaining_seconds = 0
     take_auth_key(lease.id)
     await ts.revoke_auth_key(lease.tailscale_auth_key_id)
     await ts.delete_device_by_hostname(lease.assigned_hostname)
-    # Drop PS5 ephemeral stream keys so the next Accept cannot reuse stale credentials
-    # (reconnect with old regist/morning fails with RP application reason 0x80108b13).
-    if lease.console_id:
-        console = db.get(ConsoleConfig, lease.console_id)
-        if console and (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value:
-            if console.rp_regist_key or console.rp_key:
-                console.rp_regist_key = ""
-                console.rp_key = ""
-                audit(
-                    db,
-                    "console_stream_keys_cleared",
-                    f"lease={lease.id} console={console.id}",
-                    actor=actor,
-                )
+    _clear_ps5_stream_keys(db, lease, actor=actor)
     audit(db, f"lease_{status.value}", f"lease={lease.id}", actor=actor)
     db.commit()
 
 
+async def pause_lease(
+    db: Session,
+    ts: TailscaleClient,
+    lease: Lease,
+    *,
+    actor: str = "system",
+) -> Lease:
+    """Stop the lease timer and free the console; bank remaining seconds for resume."""
+    if lease.status != LeaseStatus.active:
+        return lease
+    rem = seconds_remaining(lease.ends_at)
+    if rem <= 0:
+        await end_lease(db, ts, lease, status=LeaseStatus.expired, actor=actor)
+        return lease
+
+    lease.status = LeaseStatus.paused
+    lease.remaining_seconds = rem
+    # Freeze ends_at at "now" so status views do not show a live countdown.
+    lease.ends_at = utcnow()
+    take_auth_key(lease.id)
+    await ts.revoke_auth_key(lease.tailscale_auth_key_id)
+    await ts.delete_device_by_hostname(lease.assigned_hostname)
+    _clear_ps5_stream_keys(db, lease, actor=actor)
+    audit(
+        db,
+        "lease_paused",
+        f"lease={lease.id} remaining_seconds={rem}",
+        actor=actor,
+    )
+    db.commit()
+    db.refresh(lease)
+    return lease
+
+
+async def resume_lease(
+    db: Session,
+    settings: Settings,
+    ts: TailscaleClient,
+    lease: Lease,
+    *,
+    actor: str = "system",
+) -> Lease:
+    """Resume a paused lease with its banked remaining time (fresh PIN + Tailscale key)."""
+    if lease.status != LeaseStatus.paused:
+        raise NotFoundError("lease is not paused")
+    rem = int(lease.remaining_seconds or 0)
+    if rem <= 0:
+        await end_lease(db, ts, lease, status=LeaseStatus.expired, actor=actor)
+        raise NotFoundError("paused lease has no remaining time")
+
+    console = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
+    if not console:
+        console = get_or_create_console(db, settings)
+        lease.console_id = console.id
+
+    refresh_console_reachability(db, settings, console)
+    if not console.last_online:
+        raise ConfigError(
+            f"Console {console.nickname} ({console.host}) is offline — cannot resume. "
+            "Power it on and retry."
+        )
+
+    other = console_busy_lease(db, console.id)
+    if other and other.id != lease.id:
+        holder = db.get(Device, other.device_id)
+        raise BusyError(other, holder.system_username if holder else "unknown")
+
+    is_ps5 = (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value
+    if is_ps5:
+        try:
+            await refresh_console_from_capture(
+                db,
+                settings,
+                include_pin=True,
+                actor=actor,
+            )
+            db.refresh(console)
+        except CaptureError:
+            has_regist_inputs = bool(console.host and console.account_id and console.pin)
+            if not has_regist_inputs:
+                raise ConfigError(
+                    "PS5 capture failed and console is incomplete "
+                    "(need bin loader :9021 / agent :31337, or host + PSN Account-ID + Remote Play PIN)"
+                ) from None
+
+    has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
+    has_regist_inputs = bool(console.host and console.account_id and console.pin)
+    if is_ps5:
+        if not has_regist_inputs:
+            raise ConfigError(
+                "console not configured — need Host + PSN Account-ID + Remote Play PIN (from capture)"
+            )
+    elif not (has_stream_keys or has_regist_inputs):
+        raise ConfigError(
+            "console not configured — need Host + PSN Account-ID + Remote Play PIN "
+            "(from capture) or saved regist/morning keys"
+        )
+
+    device = db.get(Device, lease.device_id)
+    hostname = lease.assigned_hostname or (device.system_username if device else "cloudps-client")
+    starts = utcnow()
+    ends = starts + timedelta(seconds=rem)
+
+    try:
+        auth = await ts.create_auth_key(
+            hostname=hostname,
+            expires_at=ends,
+            description=f"lease-{hostname}-resume",
+        )
+    except Exception as exc:
+        raise ConfigError(f"Tailscale auth key mint failed: {exc}") from exc
+
+    lease.status = LeaseStatus.active
+    lease.starts_at = starts
+    lease.ends_at = ends
+    lease.remaining_seconds = 0
+    lease.last_heartbeat_at = starts
+    lease.assigned_hostname = hostname
+    lease.tailscale_auth_key_id = auth.key_id
+    stash_auth_key(lease.id, auth.key)
+    lease._auth_key_plaintext = auth.key  # type: ignore[attr-defined]
+
+    audit(
+        db,
+        "lease_resumed",
+        f"lease={lease.id} remaining_seconds={rem} device={hostname}",
+        actor=actor,
+    )
+    db.commit()
+    db.refresh(lease)
+    return lease
+
+
 def heartbeat_lease(db: Session, lease: Lease) -> Lease:
+    if lease.status == LeaseStatus.paused:
+        raise NotFoundError("lease paused")
     if lease.status != LeaseStatus.active:
         raise NotFoundError("lease not active")
     if seconds_remaining(lease.ends_at) <= 0:
@@ -625,10 +801,34 @@ def heartbeat_lease(db: Session, lease: Lease) -> Lease:
 
 
 async def extend_lease(db: Session, lease: Lease, extra_minutes: int, actor: str = "admin") -> Lease:
-    if lease.status != LeaseStatus.active:
-        raise NotFoundError("lease not active")
-    lease.ends_at = lease.ends_at + timedelta(minutes=extra_minutes)
-    audit(db, "lease_extend", f"lease={lease.id} +{extra_minutes}m", actor=actor)
+    mins = max(1, int(extra_minutes))
+    if lease.status == LeaseStatus.active:
+        lease.ends_at = lease.ends_at + timedelta(minutes=mins)
+    elif lease.status == LeaseStatus.paused:
+        lease.remaining_seconds = int(lease.remaining_seconds or 0) + mins * 60
+    else:
+        raise NotFoundError("lease not active or paused")
+    audit(db, "lease_extend", f"lease={lease.id} +{mins}m", actor=actor)
+    db.commit()
+    db.refresh(lease)
+    return lease
+
+
+async def set_lease_remaining(
+    db: Session,
+    lease: Lease,
+    minutes: int,
+    actor: str = "admin",
+) -> Lease:
+    """Set absolute remaining allocation (active countdown or paused bank)."""
+    mins = max(1, int(minutes))
+    if lease.status == LeaseStatus.active:
+        lease.ends_at = utcnow() + timedelta(minutes=mins)
+    elif lease.status == LeaseStatus.paused:
+        lease.remaining_seconds = mins * 60
+    else:
+        raise NotFoundError("lease not active or paused")
+    audit(db, "lease_set_remaining", f"lease={lease.id} remaining={mins}m", actor=actor)
     db.commit()
     db.refresh(lease)
     return lease
@@ -645,8 +845,11 @@ async def sweep_expired(db: Session, ts: TailscaleClient, settings: Settings) ->
         if lease.last_heartbeat_at is not None:
             last = _as_utc(lease.last_heartbeat_at)
             stale_heartbeat = (now - last) > grace
-        if expired_by_time or stale_heartbeat:
-            reason = LeaseStatus.expired if expired_by_time else LeaseStatus.revoked
-            await end_lease(db, ts, lease, status=reason, actor="sweeper")
+        if expired_by_time:
+            await end_lease(db, ts, lease, status=LeaseStatus.expired, actor="sweeper")
+            count += 1
+        elif stale_heartbeat:
+            # Disconnect without burning remaining allocation — resume on next request.
+            await pause_lease(db, ts, lease, actor="sweeper")
             count += 1
     return count

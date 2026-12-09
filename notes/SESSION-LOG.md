@@ -4,6 +4,7 @@ Ongoing decisions and gotchas. Newest at top. No secrets.
 
 ## 2026-12-09
 
+- **Pause/resume + RemindDialog hide + custom extend**: Client `cleanupLease` with rem>0 sync-POSTs `/pause` (banks seconds; async was racing process exit); `/end` only when rem=0. Sweeper stale heartbeat → pause. Resume on next request (capture PIN + new TS key). Admin set-remaining + custom add minutes on active/paused. RemindDialogs no-op. Unit tests 23 green. Deployed cloudps stack. E2E API×2 PASS (pause/set-remaining/resume). Client E2E×2 PASS (Accept→active→kill→sweeper pause→relaunch resume).
 - **E2E double (~12:36)**: Two consecutive Accept→regist→stream→end cycles both PASS (session+login+heartbeat, no 0x80108b13, keys cleared after each end). Confirms stale-key fix.
 - **Fix deployed (stale keys / 0x80108b13)**: PS5 grants omit regist/morning; lease end clears stream keys; Accept needs PIN inputs. Live verify PASS. Unit tests 21 green. Client prefers ephemeral when PIN+account present (rebuild optional; server fix is enough).
 - **E2E retest (~12:21–12:30)**: First retry FAIL — grant reused stored regist/morning; session got `0x80108b13` then lease ended ~30s. Cleared `console_config.rp_regist_key/rp_key` via Chromebox sqlite. Retest: ephemeral regist + upload OK, session/ctrl login + heartbeats, lease stayed active (~15m). Stale stream keys after prior disconnect can break reconnect until cleared/re-registed.

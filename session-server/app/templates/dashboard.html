@@ -121,12 +121,63 @@
           <input type="hidden" name="extra_minutes" value="30"/>
           <button type="submit">+30 min</button>
         </form>
+        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
+          <div>
+            <label>Add minutes</label>
+            <input name="extra_minutes" type="number" min="1" max="1440" value="10" style="width:7rem"/>
+          </div>
+          <button type="submit">Add time</button>
+        </form>
+        <form method="post" action="/leases/{{ lease.lease_id }}/set-remaining" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
+          <div>
+            <label>Set remaining (min)</label>
+            <input name="minutes" type="number" min="1" max="1440" value="60" style="width:7rem"/>
+          </div>
+          <button type="submit">Set time</button>
+        </form>
         <form method="post" action="/leases/{{ lease.lease_id }}/revoke" style="display:inline" onsubmit="return confirm('Revoke this session?')">
           <button class="danger" type="submit">Revoke</button>
         </form>
       {% else %}
         <span class="pill ok">FREE</span>
         <p class="muted">No active PS5 session.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Paused leases</h2>
+      <p class="muted">Timer stopped on disconnect — remaining time is banked until the user reconnects (or you resume/revoke).</p>
+      {% if paused_leases %}
+        {% for p in paused_leases %}
+          <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
+            <span class="pill">PAUSED</span>
+            <p><strong>{{ p.system_username }}</strong></p>
+            <p class="muted">{{ p.seconds_remaining }}s banked · lease {{ p.lease_id }}</p>
+            <form method="post" action="/leases/{{ p.lease_id }}/extend" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
+              <div>
+                <label>Add minutes</label>
+                <input name="extra_minutes" type="number" min="1" max="1440" value="15" style="width:7rem"/>
+              </div>
+              <button type="submit">Add time</button>
+            </form>
+            <form method="post" action="/leases/{{ p.lease_id }}/set-remaining" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
+              <div>
+                <label>Set remaining (min)</label>
+                <input name="minutes" type="number" min="1" max="1440" value="30" style="width:7rem"/>
+              </div>
+              <button type="submit">Set time</button>
+            </form>
+            <form method="post" action="/leases/{{ p.lease_id }}/resume" style="display:inline">
+              <button type="submit">Resume now</button>
+            </form>
+            <form method="post" action="/leases/{{ p.lease_id }}/revoke" style="display:inline" onsubmit="return confirm('Discard banked time and revoke?')">
+              <button class="danger" type="submit">Revoke</button>
+            </form>
+          </div>
+        {% endfor %}
+      {% else %}
+        <span class="pill ok">NONE</span>
+        <p class="muted">No paused sessions with banked time.</p>
       {% endif %}
     </section>
 
