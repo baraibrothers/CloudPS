@@ -21,11 +21,21 @@ def run_make():
     subprocess.run(["make"], check=True)
 
 
-def send_elf_to_loader(host, port, elf_path, max_seconds=8, wait_for_pairing=False):
+def send_elf_to_loader(host, port, elf_path, max_seconds=8, wait_for_pairing=False, on_pin_ready=None):
+    """Send an ELF through the PS5 bin loader and collect stdout.
+
+    For pin_notify.elf (wait_for_pairing=True):
+      - PIN text often arrives as ``OK PIN ... END`` *before* Chiaki pairs.
+      - Closing the loader socket at that moment kills the pairing window, so
+        UDP regist search (SRC3) gets ICMP refused from the console.
+      - We therefore keep the connection open until PAIRING SUCCESS/FAILED/
+        expired or max_seconds. Optional ``on_pin_ready(collected)`` fires once
+        when the PIN block is first seen so callers can return the PIN early.
+    """
     elf = Path(elf_path)
 
     if not elf.exists():
-        raise SystemExit(f"[-] ELF not found: {elf}")
+        raise FileNotFoundError(f"ELF not found: {elf}")
 
     data = elf.read_bytes()
 
@@ -41,14 +51,12 @@ def send_elf_to_loader(host, port, elf_path, max_seconds=8, wait_for_pairing=Fal
         except OSError:
             pass
 
-        if wait_for_pairing:
-            timeout_total = max_seconds
-        else:
-            timeout_total = max_seconds
+        timeout_total = max_seconds
 
         s.settimeout(1.0)
         started = time.time()
         collected = ""
+        pin_notified = False
 
         while time.time() - started < timeout_total:
             try:
@@ -64,14 +72,28 @@ def send_elf_to_loader(host, port, elf_path, max_seconds=8, wait_for_pairing=Fal
                 sys.stdout.flush()
 
                 if wait_for_pairing:
-                    # pin_notify.elf prints OK PIN ... END before Chiaki pairs
-                    if "OK PIN" in collected and "\nEND" in collected:
-                        break
+                    # Notify callers as soon as PIN is printable, but keep holding
+                    # the loader session open for Chiaki regist.
+                    if (
+                        not pin_notified
+                        and "OK PIN" in collected
+                        and ("\nEND" in collected or "pin_raw=" in collected or "pin=" in collected)
+                    ):
+                        pin_notified = True
+                        if on_pin_ready is not None:
+                            try:
+                                on_pin_ready(collected)
+                            except Exception as exc:
+                                print(f"\n[!] on_pin_ready failed: {exc}")
                     if "PAIRING SUCCESS" in collected:
                         break
                     if "PAIRING FAILED" in collected:
                         break
                     if "Pairing expired" in collected:
+                        break
+                else:
+                    # Non-pairing ELFs: stop once the payload finishes.
+                    if "\nEND" in collected or collected.endswith("END\n"):
                         break
 
             except socket.timeout:

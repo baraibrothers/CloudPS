@@ -173,12 +173,11 @@ Item {
     }
 
     function showRemindDialog(title, text, remotePlay, callback) {
-        remindDialog.title = title;
-        remindDialog.text = text;
-        remindDialog.remotePlay = remotePlay;
-        remindDialog.callback = callback;
-        remindDialog.restoreFocusItem = Window.window.activeFocusItem;
-        remindDialog.open();
+        // CloudPS: Steam/PSN RemindDialog prompts are disabled (custom dialogs later if needed).
+        if(remotePlay)
+            Chiaki.settings.remotePlayAsk = false;
+        else
+            Chiaki.settings.addSteamShortcutAsk = false;
     }
 
 

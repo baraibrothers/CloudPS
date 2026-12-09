@@ -91,11 +91,14 @@ private:
 	bool parseGrantPs5(const QJsonObject &obj, QString *error);
 	StreamSessionConnectInfo makeConnectInfo() const;
 	void finishGrantConnect();
+	bool waitForPs5Route(QString *error_out = nullptr);
 	void startEphemeralRegist();
 	void stopEphemeralRegist();
 	void uploadRegistKeysToServer();
 	static QByteArray parseRegistKey(const QString &raw);
 	static QByteArray parseMorning(const QString &raw);
+	/** Server datetimes are UTC; JSON often omits trailing Z — treat naive ISO as UTC. */
+	static QDateTime parseServerUtc(const QString &iso);
 	static void registLogCb(ChiakiLogLevel level, const char *msg, void *user);
 	static void registEventCb(ChiakiRegistEvent *event, void *user);
 
@@ -132,6 +135,11 @@ private:
 	/** True after a successful `tailscale up` with a lease auth key. */
 	bool tailscale_joined_ = false;
 	bool need_ephemeral_regist_ = false;
+	/** Ephemeral regist attempts after Tailscale join (route may need settle time). */
+	int regist_attempt_ = 0;
+	static constexpr int kMaxRegistAttempts = 3;
+	/** PS5 Remote Play control port — used as Tailscale subnet readiness probe. */
+	static constexpr quint16 kPs5RemotePlayPort = 9295;
 
 	// Chiaki regist (in-memory only; keeps host QByteArray alive for C API)
 	bool regist_active_ = false;

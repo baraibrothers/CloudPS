@@ -381,7 +381,8 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(session_server, &SessionServerClient::timeReminder, this, [this](int minutesLeft) {
         emit error(
             tr("Session time ending"),
-            tr("About %1 min left. Contact admin if you need more time.").arg(minutesLeft));
+            tr("About %1 min left. Reach out to the admin to increase your time.")
+                .arg(minutesLeft));
     });
     connect(session_server, &SessionServerClient::fatalError, this, [this](const QString &title, const QString &text) {
         emit error(title, text);

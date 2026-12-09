@@ -2,6 +2,47 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-09 — Never reuse PS5 regist/morning across leases
+
+- **What**: PS5 grants always omit `regist_key`/`morning` so CloudPS ephemeral-regists every Accept. Lease end clears stored stream keys. Accept requires host+account+PIN (not stale keys). Client forces ephemeral regist when PIN+Account-ID are present.
+- **Why**: Reusing keys after disconnect caused session request `0x80108b13` and early lease end on E2E retest.
+- **Paths**: `session-server/app/routers/client.py`, `session-server/app/services.py`, `gui/src/sessionserverclient.cpp`, tests.
+- **Needs**: session-server redeployed live; rebuild CloudPS for client-side belt-and-suspenders (server fix alone is enough).
+
+## 2026-12-09 — deploy-session-server → cloudps
+
+- **What**: Compat wrapper now targets `/opt/cloudps` + stack `cloudps` (was stale `/opt/chiaki-ps5` / `chiaki-ps5`).
+- **Why**: User ran `deploy-session-server.bat` after rebuild; old defaults could create a second compose project.
+- **Paths**: `scripts/deploy-session-server.ps1`, `scripts/deploy-session-server.bat`.
+
+## 2026-12-09 — Harden push-chiaki-stack for WiFi/Tailscale
+
+- **What**: Push probes SSH candidates, can auto-join Tailscale (haos `192.168.1.0/24`) when LAN is unreachable, excludes legacy share zips from the source tarball, retries large SFTP uploads with keepalive, and falls back health checks to `https://cloudps5.knightflix.in`.
+- **Why**: This PC is on `192.168.0.x`; Chromebox `192.168.1.7` only routes via Tailscale. First push timed out / mid-upload EOF while packing a redundant ~190MB `chiaki-ng-share.zip` into the archive.
+- **Paths**: `scripts/push-chiaki-stack.ps1`, `scripts/push-chiaki-stack.py`.
+- **Needs**: none for deploy path; set `CHROMEBOX_SSH_PASS` (or SSH key) when non-interactive.
+
+## 2026-12-09 — Fix lease ends_at timezone (immediate expire)
+
+- **What**: Client treats naive ISO `ends_at` as UTC (append `Z` if missing). Server serializers emit UTC `Z`. Countdown no longer expires during connect when rem was mis-parsed as 0.
+- **Why**: Post-deploy E2E: grant OK but lease ended in ~9s with Tailscale never sticking — IST client interpreted UTC `ends_at` as local → `seconds_remaining=0` → immediate `cleanupLease`.
+- **Paths**: `gui/src/sessionserverclient.cpp` `parseServerUtc`, `session-server/app/schemas.py` `UtcDateTime`.
+- **Needs**: rebuild CloudPS; redeploy session-server (client fix alone is enough).
+
+## 2026-12-09 — Keep ActRemoteLink PIN pairing window open
+
+- **What**: `pin_notify.elf` loader session no longer exits on `OK PIN…END`. PIN is published early via callback; socket stays open until PAIRING SUCCESS/FAILED/expired (~330s). Capture `pin/wait` defaults `reuse_ok=false`; reuse only while `holding`. Session-server stepwise capture also forces fresh PIN.
+- **Why**: Closing the loader on END killed the PS5 regist UDP listener — SRC3 got ICMP refused even though TCP 9295 worked over Tailscale.
+- **Paths**: `auto_capture/actremotelink_sender.py`, `auto_capture/server.py`, `session-server/app/capture.py`.
+- **Needs**: redeploy `cloudps-ps5-capture` (+ session-server for capture client params).
+
+## 2026-12-09 — Wait for PS5 Tailscale route before regist
+
+- **What**: After lease grant `tailscale up`, CloudPS probes TCP `host:9295` (up to ~45s) before ephemeral regist / stream connect. Regist failures retry up to 3 times with a short re-probe. Regist search/response timeouts raised to 12s.
+- **Why**: E2E showed Accept + grant OK, then lease ended in ~5–8s with Tailscale cleaned — subnet route to `192.168.1.21` was not ready when regist started.
+- **Paths**: `gui/src/tailscalecontroller.cpp` `waitForHostReachable`, `gui/src/sessionserverclient.cpp`, `lib/src/regist.c`.
+- **Needs**: rebuild `CloudPS.exe` (+ PackageOnly for share zip).
+
 ## 2026-12-09 — CMake project name CloudPS
 
 - **What**: Root CMake `project(CloudPS)`, CPack package name CloudPS, GUI `OUTPUT_NAME CloudPS` (build produces `CloudPS.exe`), macOS bundle name CloudPS.
@@ -148,9 +189,3 @@ Append new entries at the top. Do not put secrets here.
   - Client download: **18081**
   - Push: `scripts/push-chiaki-stack.bat` / `.ps1`
 - **Docs**: `docs/setup/managed-session.md`, `docs/setup/share-and-deploy.md`, `chiaki-stack/README.md`
-
-## 2026-12-09 � Customer session gate copy (no operator/dashboard instructions)
-
-- **What**: Session gate shows CloudPS + logo; removed customer-facing dashboard/Tailscale operator fix text. Offline/busy server messages are plain customer language.
-- **Why**: Customers should not see admin setup instructions.
-- **Paths**: `gui/src/qml/SessionGateView.qml`, `gui/src/sessionserverclient.cpp`, `session-server/app/services.py`.

@@ -75,6 +75,9 @@ def client(db_engine) -> Generator[TestClient, None, None]:
     console.last_online = True
     console.rp_regist_key = "registkeytest"
     console.rp_key = "morningkeytest=="
+    # Managed PS5 Accept requires PIN + Account-ID (stream keys are not reused on grant).
+    console.account_id = "FzQGQkZwAQA="
+    console.pin = "12345678"
     console.default_lease_minutes = 30
     seed.commit()
     seed.close()

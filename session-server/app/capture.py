@@ -44,7 +44,8 @@ async def _stepwise_bundle(client: httpx.AsyncClient, base: str, include_pin: bo
         # Prefer wait endpoint; fall back to start + poll GET.
         wait = await client.post(
             f"{base}/v1/ps5/pin/wait",
-            params={"timeout_sec": 120, "reuse_ok": "true"},
+            # Fresh PIN + keep pairing window open for Chiaki UDP regist.
+            params={"timeout_sec": 120, "reuse_ok": "false"},
             timeout=httpx.Timeout(130.0, connect=10.0),
         )
         if wait.status_code < 400:

@@ -9,6 +9,7 @@
 #include <QThread>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QTcpSocket>
 
 #ifdef Q_OS_WIN
 #include <QDir>
@@ -407,6 +408,52 @@ bool TailscaleController::up(const QString &auth_key, const QString &hostname, Q
 		*error_out = run_err;
 	return false;
 #endif
+}
+
+bool TailscaleController::waitForHostReachable(const QString &host, quint16 port, int timeout_ms,
+	QString *error_out)
+{
+	if(host.isEmpty() || port == 0)
+	{
+		if(error_out)
+			*error_out = QStringLiteral("Missing host/port for reachability wait");
+		return false;
+	}
+
+	const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + qMax(1000, timeout_ms);
+	int attempt = 0;
+	while(QDateTime::currentMSecsSinceEpoch() < deadline)
+	{
+		++attempt;
+		emit statusMessage(tr("Waiting for console route (%1:%2)… attempt %3")
+			.arg(host)
+			.arg(port)
+			.arg(attempt));
+
+		QTcpSocket sock;
+		sock.connectToHost(host, port);
+		if(sock.waitForConnected(2500))
+		{
+			sock.disconnectFromHost();
+			if(sock.state() != QAbstractSocket::UnconnectedState)
+				sock.waitForDisconnected(1000);
+			emit statusMessage(tr("Console reachable at %1:%2").arg(host).arg(port));
+			return true;
+		}
+
+		QThread::msleep(1000);
+		QCoreApplication::processEvents();
+	}
+
+	if(error_out)
+	{
+		*error_out = tr("Console %1:%2 not reachable over Tailscale within %3s. "
+			"Check subnet routes, then Accept again.")
+			.arg(host)
+			.arg(port)
+			.arg(qMax(1, timeout_ms / 1000));
+	}
+	return false;
 }
 
 bool TailscaleController::logout(QString *error_out)

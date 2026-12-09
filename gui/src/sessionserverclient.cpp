@@ -12,6 +12,8 @@
 #include <QSysInfo>
 #include <QUrl>
 #include <QLoggingCategory>
+#include <QThread>
+#include <QCoreApplication>
 
 #include <cstring>
 #include <algorithm>
@@ -120,6 +122,7 @@ void SessionServerClient::retry()
 
 void SessionServerClient::cleanupLease(bool notify_server)
 {
+	regist_attempt_ = 0;
 	stopEphemeralRegist();
 	reminder_minutes_sent_.clear();
 	heartbeat_timer_->stop();
@@ -308,7 +311,7 @@ void SessionServerClient::onReplyFinished(QNetworkReply *reply)
 			}
 			if(status == 200)
 			{
-				ends_at_ = QDateTime::fromString(obj.value(QStringLiteral("ends_at")).toString(), Qt::ISODate);
+				ends_at_ = parseServerUtc(obj.value(QStringLiteral("ends_at")).toString());
 				seconds_remaining_ = obj.value(QStringLiteral("seconds_remaining")).toInt();
 				emit secondsRemainingChanged();
 				if(seconds_remaining_ <= 0)
@@ -366,7 +369,7 @@ void SessionServerClient::handleBusy(const QJsonObject &obj)
 	emit busyChanged();
 	seconds_remaining_ = obj.value(QStringLiteral("seconds_remaining")).toInt();
 	const QString holder = obj.value(QStringLiteral("holder_username")).toString();
-	ends_at_ = QDateTime::fromString(obj.value(QStringLiteral("active_lease_ends_at")).toString(), Qt::ISODate);
+	ends_at_ = parseServerUtc(obj.value(QStringLiteral("active_lease_ends_at")).toString());
 	emit secondsRemainingChanged();
 	setState(QStringLiteral("busy"),
 		tr("PS5 is busy (%1). Time left: %2s").arg(holder).arg(seconds_remaining_));
@@ -396,9 +399,9 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	lease_id_ = obj.value(QStringLiteral("lease_id")).toString();
 	system_username_ = obj.value(QStringLiteral("system_username")).toString(system_username_);
 	emit systemUsernameChanged();
-	ends_at_ = QDateTime::fromString(obj.value(QStringLiteral("ends_at")).toString(), Qt::ISODate);
+	ends_at_ = parseServerUtc(obj.value(QStringLiteral("ends_at")).toString());
 	heartbeat_interval_sec_ = obj.value(QStringLiteral("heartbeat_interval_sec")).toInt(15);
-	seconds_remaining_ = qMax(0, (int)QDateTime::currentDateTimeUtc().secsTo(ends_at_.toUTC()));
+	seconds_remaining_ = qMax(0, (int)QDateTime::currentDateTimeUtc().secsTo(ends_at_));
 	emit secondsRemainingChanged();
 
 	const QJsonObject ts = obj.value(QStringLiteral("tailscale")).toObject();
@@ -431,17 +434,35 @@ void SessionServerClient::handleGranted(const QJsonObject &obj)
 	auth_key_.fill(QChar('0'));
 	auth_key_.clear();
 
+	// Subnet routes (PS5 LAN via Chromebox/haos) are not instant after `tailscale up`.
+	QString route_err;
+	if(!waitForPs5Route(&route_err))
+	{
+		setState(QStringLiteral("error"), route_err);
+		cleanupLease(true);
+		emit fatalError(tr("Network"), route_err);
+		return;
+	}
+
 	reminder_minutes_sent_.clear();
 	heartbeat_timer_->setInterval(qMax(5, heartbeat_interval_sec_) * 1000);
 	heartbeat_timer_->start();
 	countdown_timer_->start();
 
+	regist_attempt_ = 0;
 	if(need_ephemeral_regist_)
 	{
 		startEphemeralRegist();
 		return;
 	}
 	finishGrantConnect();
+}
+
+bool SessionServerClient::waitForPs5Route(QString *error_out)
+{
+	setState(QStringLiteral("tailscale"),
+		tr("Waiting for PS5 network route…"));
+	return tailscale_->waitForHostReachable(ps5_host_, kPs5RemotePlayPort, 45000, error_out);
 }
 
 bool SessionServerClient::parseGrantPs5(const QJsonObject &obj, QString *error)
@@ -454,7 +475,12 @@ bool SessionServerClient::parseGrantPs5(const QJsonObject &obj, QString *error)
 	account_id_ = ps5.value(QStringLiteral("account_id")).toString();
 	const QString raw_regist = ps5.value(QStringLiteral("regist_key")).toString();
 	const QString raw_morning = ps5.value(QStringLiteral("morning")).toString();
-	need_ephemeral_regist_ = raw_regist.isEmpty() || raw_morning.isEmpty();
+	// Managed Accept always sends PIN + Account-ID — prefer fresh ephemeral regist.
+	// Reusing stored regist/morning after a prior disconnect fails (0x80108b13).
+	const bool have_regist_inputs = !pin_.isEmpty() && !account_id_.isEmpty();
+	need_ephemeral_regist_ = have_regist_inputs
+		|| raw_regist.isEmpty()
+		|| raw_morning.isEmpty();
 	regist_key_ = need_ephemeral_regist_ ? QByteArray() : parseRegistKey(raw_regist);
 	morning_ = need_ephemeral_regist_ ? QByteArray() : parseMorning(raw_morning);
 
@@ -509,8 +535,11 @@ void SessionServerClient::finishGrantConnect()
 void SessionServerClient::startEphemeralRegist()
 {
 	stopEphemeralRegist();
+	++regist_attempt_;
 	setState(QStringLiteral("registering"),
-		tr("Registering with PS5 using PSN Account-ID + Remote Play PIN (in memory only)..."));
+		tr("Registering with PS5 (attempt %1/%2)…")
+			.arg(regist_attempt_)
+			.arg(kMaxRegistAttempts));
 
 	const QByteArray account = QByteArray::fromBase64(account_id_.toUtf8());
 	if(account.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE)
@@ -588,6 +617,7 @@ void SessionServerClient::onEphemeralRegistSuccess(const RegisteredHost &host)
 		chiaki_regist_fini(&regist_);
 		regist_active_ = false;
 	}
+	regist_attempt_ = 0;
 	regist_key_ = host.GetRPRegistKey();
 	if(regist_key_.size() < (int)sizeof(ChiakiConnectInfo::regist_key))
 		regist_key_ += QByteArray(sizeof(ChiakiConnectInfo::regist_key) - regist_key_.size(), '\0');
@@ -606,11 +636,27 @@ void SessionServerClient::onEphemeralRegistFailed()
 		chiaki_regist_fini(&regist_);
 		regist_active_ = false;
 	}
+
+	if(regist_attempt_ < kMaxRegistAttempts && tailscale_joined_ && !ps5_host_.isEmpty())
+	{
+		setState(QStringLiteral("registering"),
+			tr("PS5 register timed out — waiting for route, then retrying (%1/%2)…")
+				.arg(regist_attempt_ + 1)
+				.arg(kMaxRegistAttempts));
+		QString route_err;
+		// Short re-probe; ignore failure and still retry regist once more.
+		tailscale_->waitForHostReachable(ps5_host_, kPs5RemotePlayPort, 15000, &route_err);
+		QThread::msleep(1500);
+		QCoreApplication::processEvents();
+		startEphemeralRegist();
+		return;
+	}
+
 	setState(QStringLiteral("error"), tr("PS5 registration failed"));
 	cleanupLease(true);
 	emit fatalError(tr("PS5 register"),
-		tr("Could not register with the PS5 using captured PSN Account-ID + Remote Play PIN. "
-		   "Confirm the PIN is still valid on the console, then Accept again."));
+		tr("Could not register with the PS5 after several tries. "
+		   "Confirm the console is on and Accept again."));
 }
 
 void SessionServerClient::uploadRegistKeysToServer()
@@ -631,6 +677,26 @@ void SessionServerClient::uploadRegistKeysToServer()
 		QJsonDocument(body).toJson(QJsonDocument::Compact),
 		Pending::RegistKeys,
 		true);
+}
+
+QDateTime SessionServerClient::parseServerUtc(const QString &iso)
+{
+	QString s = iso.trimmed();
+	if(s.isEmpty())
+		return {};
+	// Pydantic often serializes naive UTC without "Z". Qt then treats it as local time,
+	// which makes seconds_remaining=0 in timezones ahead of UTC and immediately ends the lease.
+	const bool has_tz = s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive)
+		|| s.contains(QLatin1Char('+'))
+		|| s.lastIndexOf(QLatin1Char('-')) > 10;
+	if(!has_tz)
+		s.append(QLatin1Char('Z'));
+	QDateTime dt = QDateTime::fromString(s, Qt::ISODate);
+	if(!dt.isValid())
+		dt = QDateTime::fromString(s, Qt::ISODateWithMs);
+	if(dt.isValid())
+		dt = dt.toUTC();
+	return dt;
 }
 
 QByteArray SessionServerClient::parseRegistKey(const QString &raw)
@@ -699,7 +765,13 @@ void SessionServerClient::onLocalCountdown()
 			}
 		}
 	}
-	if(!lease_id_.isEmpty() && seconds_remaining_ <= 0)
+	// Only expire after we have an active countdown from a positive remaining time.
+	// (Mis-parsed ends_at as local used to yield 0 immediately and kill the lease.)
+	if(!lease_id_.isEmpty() && seconds_remaining_ <= 0 && !busy_
+		&& (state_ == QStringLiteral("connecting")
+			|| state_ == QStringLiteral("streaming")
+			|| state_ == QStringLiteral("granted")
+			|| heartbeat_timer_->isActive()))
 	{
 		cleanupLease(true);
 		emit leaseExpired();

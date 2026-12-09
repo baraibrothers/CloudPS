@@ -24,10 +24,108 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$PublicBase = if ($env:CLOUDPS_PUBLIC_BASE) { $env:CLOUDPS_PUBLIC_BASE.TrimEnd('/') } else { "https://cloudps5.knightflix.in" }
 
 if ($BuildClient) {
     & (Join-Path $PSScriptRoot "build-chiaki-share.ps1")
 }
+
+function Test-TcpOpen([string]$TargetHost, [int]$Port = 22, [int]$TimeoutMs = 2500) {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($ok) {
+            try { $client.EndConnect($iar) } catch { $ok = $false }
+        }
+        if ($client.Connected) { $client.Close() } else { try { $client.Close() } catch {} }
+        return [bool]$ok
+    } catch {
+        return $false
+    }
+}
+
+function Get-HostCandidates([string]$Preferred) {
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($h in @(
+        $Preferred,
+        $env:CHROMEBOX_HOST,
+        "192.168.1.7",
+        "100.103.71.87"
+    )) {
+        if ([string]::IsNullOrWhiteSpace($h)) { continue }
+        $h = $h.Trim()
+        if (-not $list.Contains($h)) { $list.Add($h) }
+    }
+    return $list
+}
+
+function Ensure-ChromeboxSshHost([string]$Preferred) {
+    $candidates = Get-HostCandidates $Preferred
+    foreach ($h in $candidates) {
+        if (Test-TcpOpen $h 22 2500) {
+            Write-Host "SSH reachable: ${h}:22"
+            return $h
+        }
+        Write-Host "SSH not open: ${h}:22"
+    }
+
+    # This PC is often on WiFi 192.168.0.x — Chromebox is on 192.168.1.0/24 via haos Tailscale subnet.
+    $ts = Join-Path ${env:ProgramFiles} "Tailscale\tailscale.exe"
+    if (-not (Test-Path $ts)) {
+        throw "Chromebox SSH unreachable on $($candidates -join ', '). Install/join Tailscale (haos advertises 192.168.1.0/24) or set CHROMEBOX_HOST."
+    }
+
+    Write-Host "Trying Tailscale hop so 192.168.1.7 is routable via haos..."
+    $status = & $ts status 2>&1 | Out-String
+    $needsUp = ($status -match 'Logged out') -or ($LASTEXITCODE -ne 0)
+    if (-not $needsUp) {
+        # Already in; still missing route — force accept-routes with a short lease key.
+        $needsUp = -not (Test-TcpOpen "192.168.1.7" 22 2500)
+    }
+    if ($needsUp) {
+        $adminPass = if ($env:CLOUDPS_ADMIN_PASSWORD) { $env:CLOUDPS_ADMIN_PASSWORD } else { "changeme" }
+        try {
+            $login = Invoke-WebRequest -Method Post -Uri "$PublicBase/v1/admin/login" `
+                -ContentType "application/json" -Body (@{ password = $adminPass } | ConvertTo-Json) `
+                -SessionVariable adminSess -UseBasicParsing -TimeoutSec 20
+            $reg = Invoke-RestMethod -Method Post -Uri "$PublicBase/v1/devices/register" `
+                -ContentType "application/json" -Body (@{ label = "push-hop"; machine_id = "push-hop-$(hostname)" } | ConvertTo-Json) `
+                -TimeoutSec 20
+            $auth = @{ Authorization = "Bearer $($reg.token)" }
+            try {
+                $req = Invoke-WebRequest -Method Post -Uri "$PublicBase/v1/sessions/request" `
+                    -Headers $auth -ContentType "application/json" -UseBasicParsing -TimeoutSec 30
+                $pending = $req.Content | ConvertFrom-Json
+            } catch {
+                $stream = $_.Exception.Response.GetResponseStream()
+                $pending = ([IO.StreamReader]::new($stream)).ReadToEnd() | ConvertFrom-Json
+            }
+            if (-not $pending.lease_id) { throw "session request did not return lease_id" }
+            Invoke-RestMethod -Method Post -Uri "$PublicBase/v1/admin/leases/$($pending.lease_id)/approve" `
+                -WebSession $adminSess -ContentType "application/json" -Body (@{ minutes = 45 } | ConvertTo-Json) `
+                -TimeoutSec 30 | Out-Null
+            $grant = (Invoke-WebRequest -Method Post -Uri "$PublicBase/v1/sessions/request" `
+                -Headers $auth -ContentType "application/json" -UseBasicParsing -TimeoutSec 30).Content | ConvertFrom-Json
+            if (-not $grant.tailscale.auth_key) { throw "grant missing Tailscale auth_key (approve first / configure dashboard key)" }
+            Write-Host "Joining Tailscale with session auth key (lease $($grant.lease_id))..."
+            & $ts up --auth-key=$($grant.tailscale.auth_key) --reset --accept-routes --accept-dns=false --hostname=push-hop 2>&1 | Out-Null
+            Start-Sleep -Seconds 4
+        } catch {
+            Write-Warning "Auto Tailscale hop failed: $_"
+        }
+    }
+
+    foreach ($h in (Get-HostCandidates $Preferred)) {
+        if (Test-TcpOpen $h 22 3500) {
+            Write-Host "SSH reachable after Tailscale: ${h}:22"
+            return $h
+        }
+    }
+    throw "Chromebox SSH still unreachable. Join Tailscale (accept haos 192.168.1.0/24) or use LAN, then retry."
+}
+
+$HostName = Ensure-ChromeboxSshHost $HostName
 
 function Test-SshKeyAuth {
     # ssh writes "Permission denied" to stderr; with $ErrorActionPreference=Stop that
@@ -52,6 +150,9 @@ if ($env:CHROMEBOX_SSH_PASS) {
     $usePy = $true
 } elseif (-not (Test-SshKeyAuth)) {
     Write-Host "SSH key auth not available for ${User}@${HostName}."
+    if (-not [Environment]::UserInteractive) {
+        throw "Set CHROMEBOX_SSH_PASS for non-interactive push (no SSH key on ${User}@${HostName})."
+    }
     Write-Host "Enter Chromebox password once (not stored in git):"
     $secure = Read-Host -AsSecureString "Password"
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
@@ -182,21 +283,38 @@ if ($DryRun) {
 } else {
     Invoke-Remote $remote
     Start-Sleep -Seconds 4
-    try {
-        $h = Invoke-RestMethod "http://${HostName}:18080/health" -TimeoutSec 20
-        Write-Host ("session-server: " + ($h | ConvertTo-Json -Compress))
-    } catch { Write-Warning $_ }
+    $healthBases = @("http://${HostName}:18080", $PublicBase)
+    $okHealth = $false
+    foreach ($base in $healthBases) {
+        try {
+            $h = Invoke-RestMethod "$base/health" -TimeoutSec 20
+            Write-Host ("session-server ($base): " + ($h | ConvertTo-Json -Compress))
+            $okHealth = $true
+            break
+        } catch { Write-Warning $_ }
+    }
+    if (-not $okHealth) { Write-Warning "session-server health not reachable locally or via $PublicBase" }
     try {
         $null = Invoke-WebRequest "http://${HostName}:18081/" -UseBasicParsing -TimeoutSec 15
         Write-Host "client-dist: http://${HostName}:18081/"
-    } catch { Write-Warning $_ }
+    } catch {
+        try {
+            $null = Invoke-WebRequest "$PublicBase/download/" -UseBasicParsing -TimeoutSec 15
+            Write-Host "client-dist: $PublicBase/download/"
+        } catch { Write-Warning $_ }
+    }
     try {
         $c = Invoke-RestMethod "http://${HostName}:18082/health" -TimeoutSec 15
         Write-Host ("ps5-capture: " + ($c | ConvertTo-Json -Compress))
-    } catch { Write-Warning $_ }
+    } catch {
+        try {
+            $c = Invoke-RestMethod "$PublicBase/capture/health" -TimeoutSec 15
+            Write-Host ("ps5-capture (public): " + ($c | ConvertTo-Json -Compress))
+        } catch { Write-Warning $_ }
+    }
 }
 
 Write-Host "Portainer stack: $StackName"
-Write-Host "Admin UI:        http://${HostName}:18080/"
-Write-Host "Client download: http://${HostName}:18081/"
-Write-Host "PS5 capture:     http://${HostName}:18082/health"
+Write-Host "Admin UI:        http://${HostName}:18080/  (public $PublicBase/)"
+Write-Host "Client download: http://${HostName}:18081/  (public $PublicBase/download/)"
+Write-Host "PS5 capture:     http://${HostName}:18082/health  (public $PublicBase/capture/health)"

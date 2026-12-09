@@ -25,6 +25,13 @@ public:
 	/** Bring up Tailscale with an ephemeral auth key. Secrets are not logged. */
 	bool up(const QString &auth_key, const QString &hostname, QString *error_out = nullptr);
 
+	/**
+	 * After `up()`, wait until host:port accepts TCP (subnet route ready).
+	 * PS5 Remote Play control is typically TCP 9295.
+	 */
+	bool waitForHostReachable(const QString &host, quint16 port, int timeout_ms = 45000,
+		QString *error_out = nullptr);
+
 	/** Logout / disconnect the current Tailscale identity used for the lease. */
 	bool logout(QString *error_out = nullptr);
 

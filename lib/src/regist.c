@@ -26,8 +26,9 @@ typedef uint32_t in_addr_t;
 #define REGIST_PORT 9295
 
 #define SEARCH_REQUEST_SLEEP_MS 100
-#define REGIST_SEARCH_TIMEOUT_MS 3000
-#define REGIST_REPONSE_TIMEOUT_MS 3000
+/* High-latency paths (Tailscale subnet to PS5 LAN) need more than LAN defaults. */
+#define REGIST_SEARCH_TIMEOUT_MS 12000
+#define REGIST_REPONSE_TIMEOUT_MS 12000
 
 static void *regist_thread_func(void *user);
 static ChiakiErrorCode regist_search(ChiakiRegist *regist, struct addrinfo *addrinfos, struct sockaddr *recv_addr, socklen_t *recv_addr_size);

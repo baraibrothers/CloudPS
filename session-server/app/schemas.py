@@ -1,9 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PlainSerializer
+
+
+def _utc_z(dt: datetime) -> str:
+    """Emit UTC with trailing Z so clients do not treat naive ISO as local time."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+UtcDateTime = Annotated[datetime, PlainSerializer(_utc_z, return_type=str, when_used="json")]
 
 
 class DeviceRegisterResponse(BaseModel):
@@ -18,7 +30,7 @@ class DeviceInfo(BaseModel):
     label: str
     has_machine_id: bool = False
     revoked: bool
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class Ps5Payload(BaseModel):
@@ -39,7 +51,7 @@ class TailscalePayload(BaseModel):
 
 class SessionGranted(BaseModel):
     lease_id: str
-    ends_at: datetime
+    ends_at: UtcDateTime
     heartbeat_interval_sec: int
     system_username: str
     ps5: Ps5Payload
@@ -50,7 +62,7 @@ class SessionPending(BaseModel):
     status: str = "pending"
     lease_id: str
     message: str = "Waiting for admin approval"
-    requested_at: datetime
+    requested_at: UtcDateTime
     system_username: str = ""
     console_id: int | None = None
     console_nickname: str = ""
@@ -82,7 +94,7 @@ class ConsoleStatusOut(BaseModel):
 class SessionBusy(BaseModel):
     busy: bool = True
     active_lease_id: str
-    active_lease_ends_at: datetime
+    active_lease_ends_at: UtcDateTime
     seconds_remaining: int
     holder_username: str
 
@@ -101,14 +113,14 @@ class RegistKeysIn(BaseModel):
 class HeartbeatResponse(BaseModel):
     lease_id: str
     status: str
-    ends_at: datetime
+    ends_at: UtcDateTime
     seconds_remaining: int
 
 
 class SessionStatus(BaseModel):
     busy: bool
     active_lease_id: Optional[str] = None
-    active_lease_ends_at: Optional[datetime] = None
+    active_lease_ends_at: Optional[UtcDateTime] = None
     seconds_remaining: int = 0
     holder_username: Optional[str] = None
 

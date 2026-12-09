@@ -49,6 +49,16 @@ class RegisterBody(BaseModel):
 
 
 def _granted_payload(lease: Lease, device: Device, console, settings: Settings, auth_key: str) -> SessionGranted:
+    # Managed PS5: never reuse stored regist/morning. Those keys go stale after a
+    # disconnect and cause session request failures (e.g. 0x80108b13). CloudPS
+    # ephemeral-registers each lease with the fresh PIN from capture.
+    kind = (getattr(console, "kind", None) or "ps5").lower()
+    if kind == "ps5":
+        regist_key = ""
+        morning = ""
+    else:
+        regist_key = console.rp_regist_key or ""
+        morning = console.rp_key or ""
     return SessionGranted(
         lease_id=lease.id,
         ends_at=lease.ends_at,
@@ -58,8 +68,8 @@ def _granted_payload(lease: Lease, device: Device, console, settings: Settings, 
             host=console.host,
             nickname=console.nickname,
             target=console.target,
-            regist_key=console.rp_regist_key,
-            morning=console.rp_key,
+            regist_key=regist_key,
+            morning=morning,
             pin=console.pin or "",
             account_id=getattr(console, "account_id", "") or "",
         ),
@@ -157,9 +167,17 @@ async def sessions_request(
     console = db.get(ConsoleConfig, lease.console_id) if lease.console_id else None
     if not console:
         console = get_or_create_console(db, settings)
-    has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
+    kind = (getattr(console, "kind", None) or "ps5").lower()
     has_regist_inputs = bool(console.host and console.account_id and console.pin)
-    if not (has_stream_keys or has_regist_inputs):
+    has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
+    # PS5 managed path always ephemeral-regists — require PIN inputs, not stale keys.
+    if kind == "ps5":
+        if not has_regist_inputs:
+            raise HTTPException(
+                status_code=503,
+                detail="console not configured — need Host + PSN Account-ID + Remote Play PIN",
+            )
+    elif not (has_stream_keys or has_regist_inputs):
         raise HTTPException(
             status_code=503,
             detail=(
@@ -193,7 +211,10 @@ def sessions_regist_keys(
     settings: Settings = Depends(get_settings),
     device: Device = Depends(get_current_device),
 ):
-    """Client finished ephemeral PS5 regist — persist keys if server has none yet."""
+    """Client finished ephemeral PS5 regist — store keys for this lease (diagnostics).
+
+    Keys are cleared when the lease ends and are never reused on the next grant.
+    """
     lease = db.get(Lease, lease_id)
     if not lease or lease.device_id != device.id:
         raise HTTPException(status_code=404, detail="lease not found")
@@ -201,9 +222,6 @@ def sessions_regist_keys(
         raise HTTPException(status_code=409, detail="lease not active")
 
     console = get_or_create_console(db, settings)
-    if console.rp_regist_key and console.rp_key:
-        return {"ok": True, "stored": False, "reason": "already_configured"}
-
     regist = (body.regist_key or "").strip()
     morning = (body.morning or "").strip()
     if not regist or not morning:

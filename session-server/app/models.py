@@ -21,6 +21,7 @@ def new_id() -> str:
 class LeaseStatus(str, enum.Enum):
     pending = "pending"
     active = "active"
+    paused = "paused"
     ended = "ended"
     revoked = "revoked"
     expired = "expired"

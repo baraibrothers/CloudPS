@@ -73,4 +73,11 @@ third-party/nanopb/
 scripts/chiaki-config.cache.json
 session-server/app/build_stamp.txt
 chiaki-stack/client-files/cloudps-share.zip
+chiaki-stack/client-files/cloudps-share.new.zip
 chiaki-stack/client-files/*-share.zip
+chiaki-stack/client-files/*-share.new.zip
+dist/e2e-grant-secrets.json
+dist/e2e-*.json
+dist/*.log
+dist/e2e-*.log
+dist/e2e-*.log.out

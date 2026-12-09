@@ -118,7 +118,9 @@ def test_pending_approve_and_busy(client: TestClient, registered_device: dict):
     assert granted.status_code == 200
     g = granted.json()
     assert g["ps5"]["host"] == "100.64.0.10"
-    assert g["ps5"]["regist_key"] == "registkeytest"
+    # PS5 grants never reuse stored stream keys — client ephemeral-regists each lease.
+    assert g["ps5"]["regist_key"] == ""
+    assert g["ps5"]["morning"] == ""
     assert g["tailscale"]["auth_key"].startswith("tskey-auth-mock-")
     assert g["tailscale"]["hostname"] == g["system_username"]
 
@@ -181,6 +183,44 @@ def test_end_session(client: TestClient, registered_device: dict):
     end = client.post(f"/v1/sessions/{granted['lease_id']}/end", headers=_auth(registered_device["token"]))
     assert end.status_code == 200
     assert client.get("/v1/sessions/status").json()["busy"] is False
+
+
+def test_grant_ignores_stored_stream_keys_and_end_clears_them(
+    client: TestClient, registered_device: dict, db: Session
+):
+    """Stale regist/morning must not be handed out; ending the lease clears them."""
+    from app.config import get_settings
+    from app.services import get_or_create_console
+
+    console = get_or_create_console(db, get_settings())
+    console.rp_regist_key = "stale-regist"
+    console.rp_key = "stale-morning=="
+    console.account_id = "FzQGQkZwAQA="
+    console.pin = "87654321"
+    console.host = "100.64.0.10"
+    db.commit()
+
+    token = registered_device["token"]
+    granted = _request_and_approve(client, token)
+    assert granted["ps5"]["regist_key"] == ""
+    assert granted["ps5"]["morning"] == ""
+    assert granted["ps5"]["pin"] == "87654321"
+
+    up = client.post(
+        f"/v1/sessions/{granted['lease_id']}/regist-keys",
+        headers=_auth(token),
+        json={"regist_key": "fresh-regist", "morning": "fresh-morning=="},
+    )
+    assert up.status_code == 200
+    db.refresh(console)
+    assert console.rp_regist_key == "fresh-regist"
+    assert console.rp_key == "fresh-morning=="
+
+    end = client.post(f"/v1/sessions/{granted['lease_id']}/end", headers=_auth(token))
+    assert end.status_code == 200
+    db.refresh(console)
+    assert console.rp_regist_key == ""
+    assert console.rp_key == ""
 
 
 def test_bad_token_401(client: TestClient):

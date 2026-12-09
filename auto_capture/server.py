@@ -54,6 +54,8 @@ _pin_job: dict[str, Any] = {
     "status": "idle",  # idle | running | ok | error
     "result": None,
     "error": None,
+    "holding": False,  # True while pin_notify ELF keeps pairing window open
+    "pairing": None,  # success | failed | expired | None
 }
 
 
@@ -270,12 +272,41 @@ def ps5_prepare_pin() -> PreparePinOut:
     )
 
 
+def _pin_out_from_raw(raw: str, *, holding: bool = False) -> PinOut:
+    kv = _parse_kv_block(raw)
+    pin_raw = kv.get("pin_raw") or re.sub(r"\s+", "", kv.get("pin", ""))
+    ok = bool("OK PIN" in raw or kv.get("pin") or pin_raw)
+    status = "ok"
+    if holding and ok:
+        status = "ok"  # PIN usable; pairing window still held open on PS5
+    elif not ok:
+        status = "error"
+    return PinOut(
+        status=status,
+        pin=kv.get("pin", ""),
+        pin_raw=pin_raw,
+        slot=int(kv["slot"]) if kv.get("slot", "").isdigit() else None,
+        account_id_hex=kv.get("account_id_hex", ""),
+        account_id_base64=kv.get("account_id_base64", ""),
+        timeout=int(kv["timeout"]) if kv.get("timeout", "").isdigit() else None,
+        raw=raw,
+        error=None if ok else "PIN payload did not return OK PIN",
+    )
+
+
 def _run_pin_job() -> None:
+    """Load pin_notify.elf, publish PIN as soon as ready, keep window until pair/timeout."""
     global _pin_job
     with _pin_lock:
         if _pin_job["status"] == "running":
             return
-        _pin_job = {"status": "running", "result": None, "error": None}
+        _pin_job = {
+            "status": "running",
+            "result": None,
+            "error": None,
+            "holding": False,
+            "pairing": None,
+        }
     try:
         # Optional prepare for consistent account fields
         try:
@@ -290,35 +321,48 @@ def _run_pin_job() -> None:
         except Exception:
             pass
 
+        def _on_pin_ready(partial_raw: str) -> None:
+            result = _pin_out_from_raw(partial_raw, holding=True)
+            with _pin_lock:
+                _pin_job["result"] = result.model_dump()
+                _pin_job["error"] = result.error
+                _pin_job["holding"] = True
+                # Surface PIN to waiters immediately; loader socket stays open.
+                _pin_job["status"] = "ok" if result.status == "ok" else "error"
+
         raw = send_elf_to_loader(
             settings.ps5_host,
             settings.loader_port,
             settings.pin_elf,
             max_seconds=330,
             wait_for_pairing=True,
+            on_pin_ready=_on_pin_ready,
         )
-        kv = _parse_kv_block(raw)
-        pin_raw = kv.get("pin_raw") or re.sub(r"\s+", "", kv.get("pin", ""))
-        result = PinOut(
-            status="ok" if "OK PIN" in raw or kv.get("pin") or pin_raw else "error",
-            pin=kv.get("pin", ""),
-            pin_raw=pin_raw,
-            slot=int(kv["slot"]) if kv.get("slot", "").isdigit() else None,
-            account_id_hex=kv.get("account_id_hex", ""),
-            account_id_base64=kv.get("account_id_base64", ""),
-            timeout=int(kv["timeout"]) if kv.get("timeout", "").isdigit() else None,
-            raw=raw,
-            error=None if ("OK PIN" in raw or pin_raw) else "PIN payload did not return OK PIN",
-        )
+        result = _pin_out_from_raw(raw, holding=False)
+        pairing = None
+        if "PAIRING SUCCESS" in raw:
+            pairing = "success"
+        elif "PAIRING FAILED" in raw:
+            pairing = "failed"
+        elif "Pairing expired" in raw:
+            pairing = "expired"
         with _pin_lock:
             _pin_job = {
                 "status": "ok" if result.status == "ok" else "error",
                 "result": result.model_dump(),
                 "error": result.error,
+                "holding": False,
+                "pairing": pairing,
             }
     except Exception as exc:
         with _pin_lock:
-            _pin_job = {"status": "error", "result": None, "error": str(exc)}
+            _pin_job = {
+                "status": "error",
+                "result": None,
+                "error": str(exc),
+                "holding": False,
+                "pairing": None,
+            }
 
 
 @app.post("/v1/ps5/pin", response_model=PinOut)
@@ -346,33 +390,54 @@ def ps5_pin_status() -> PinOut:
 @app.post("/v1/ps5/pin/wait", response_model=PinOut)
 async def ps5_pin_wait(
     timeout_sec: int = Query(default=340, ge=5, le=400),
-    reuse_ok: bool = Query(default=True),
+    reuse_ok: bool = Query(default=False),
 ) -> PinOut:
-    """Start PIN job if idle and wait until complete (or timeout).
+    """Start PIN job if idle and wait until PIN is available (or timeout).
 
-    When reuse_ok=true (default), a recent successful PIN is returned without
-    re-sending the pin ELF — avoids proxy timeouts on /capture/bundle.
+    The pin_notify ELF keeps the PS5 pairing window open after PIN is published
+    so Chiaki ephemeral regist (UDP SRC3) can succeed.
+
+    reuse_ok=true only reuses a PIN while the pairing window is still held
+    (``holding``); otherwise a fresh ELF is started. Default is false so Accept
+    always opens a live window.
     """
-    if reuse_ok:
-        out = ps5_pin_status()
-        if out.status == "ok" and (out.pin_raw or out.pin):
-            return out
+    try:
+        if reuse_ok:
+            with _pin_lock:
+                holding = bool(_pin_job.get("holding"))
+                status = _pin_job.get("status")
+                result = _pin_job.get("result")
+            if holding and status == "ok" and result and (result.get("pin_raw") or result.get("pin")):
+                return PinOut(**result)
 
-    with _pin_lock:
-        need_start = _pin_job["status"] != "running"
-    if need_start:
-        # Force a fresh job even if previous status was ok/error.
         with _pin_lock:
-            _pin_job["status"] = "idle"
-        ps5_pin_start()
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout_sec
-    while loop.time() < deadline:
-        out = ps5_pin_status()
-        if out.status in ("ok", "error"):
-            return out
-        await asyncio.sleep(1.0)
-    raise HTTPException(status_code=504, detail="PIN capture timed out")
+            already_running = _pin_job.get("status") == "running" or bool(_pin_job.get("holding"))
+        if not already_running:
+            # Force a fresh job even if previous status was ok/error.
+            with _pin_lock:
+                _pin_job.clear()
+                _pin_job.update(
+                    {
+                        "status": "idle",
+                        "result": None,
+                        "error": None,
+                        "holding": False,
+                        "pairing": None,
+                    }
+                )
+            ps5_pin_start()
+        loop = asyncio.get_event_loop()
+        deadline = loop.time() + timeout_sec
+        while loop.time() < deadline:
+            out = ps5_pin_status()
+            if out.status in ("ok", "error"):
+                return out
+            await asyncio.sleep(0.5)
+        raise HTTPException(status_code=504, detail="PIN capture timed out")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"pin wait failed: {exc}") from exc
 
 
 @app.post("/v1/capture/bundle", response_model=CaptureBundle)
@@ -384,8 +449,8 @@ async def capture_bundle(include_pin: bool = True) -> CaptureBundle:
         prepare = ps5_prepare_pin()
         pin = None
         if include_pin:
-            # Prefer reuse of a fresh OK PIN so reverse proxies do not time out.
-            pin = await ps5_pin_wait(reuse_ok=True)
+            # Fresh PIN with live pairing hold (do not reuse a closed window).
+            pin = await ps5_pin_wait(reuse_ok=False)
             if pin.status == "error":
                 raise HTTPException(status_code=502, detail=pin.error or "PIN capture failed")
         return CaptureBundle(

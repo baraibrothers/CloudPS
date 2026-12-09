@@ -495,7 +495,9 @@ async def approve_lease(
         raise BusyError(other, holder.system_username if holder else "unknown")
 
     # ActRemoteLink capture for PS5 only (PS4 Pro uses stored keys / manual fields).
-    if (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value:
+    # PS5 grants never reuse stored regist/morning — Accept needs a fresh PIN.
+    is_ps5 = (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value
+    if is_ps5:
         try:
             await refresh_console_from_capture(
                 db,
@@ -505,18 +507,21 @@ async def approve_lease(
             )
             db.refresh(console)
         except CaptureError:
-            has_stream_keys = bool(console.rp_regist_key and console.rp_key)
             has_regist_inputs = bool(console.host and console.account_id and console.pin)
-            if not (has_stream_keys or has_regist_inputs):
+            if not has_regist_inputs:
                 raise ConfigError(
                     "PS5 capture failed and console is incomplete "
-                    "(need bin loader :9021 / agent :31337, or host + PSN Account-ID + Remote Play PIN, "
-                    "or pre-saved regist/morning)"
+                    "(need bin loader :9021 / agent :31337, or host + PSN Account-ID + Remote Play PIN)"
                 ) from None
 
     has_stream_keys = bool(console.host and console.rp_regist_key and console.rp_key)
     has_regist_inputs = bool(console.host and console.account_id and console.pin)
-    if not (has_stream_keys or has_regist_inputs):
+    if is_ps5:
+        if not has_regist_inputs:
+            raise ConfigError(
+                "console not configured — need Host + PSN Account-ID + Remote Play PIN (from capture)"
+            )
+    elif not (has_stream_keys or has_regist_inputs):
         raise ConfigError(
             "console not configured — need Host + PSN Account-ID + Remote Play PIN "
             "(from capture) or saved regist/morning keys"
@@ -590,6 +595,20 @@ async def end_lease(
     take_auth_key(lease.id)
     await ts.revoke_auth_key(lease.tailscale_auth_key_id)
     await ts.delete_device_by_hostname(lease.assigned_hostname)
+    # Drop PS5 ephemeral stream keys so the next Accept cannot reuse stale credentials
+    # (reconnect with old regist/morning fails with RP application reason 0x80108b13).
+    if lease.console_id:
+        console = db.get(ConsoleConfig, lease.console_id)
+        if console and (console.kind or ConsoleKind.ps5.value) == ConsoleKind.ps5.value:
+            if console.rp_regist_key or console.rp_key:
+                console.rp_regist_key = ""
+                console.rp_key = ""
+                audit(
+                    db,
+                    "console_stream_keys_cleared",
+                    f"lease={lease.id} console={console.id}",
+                    actor=actor,
+                )
     audit(db, f"lease_{status.value}", f"lease={lease.id}", actor=actor)
     db.commit()
 
