@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import (
+    AuditLog,
     ConsoleConfig,
     ConsoleKind,
     Lease,
@@ -17,12 +18,25 @@ from app.models import (
     new_id,
     utcnow,
 )
-from app.schemas import AvailableInParts, KindAvailability, PrepaidOrderOut
+from app.schemas import AvailableInParts, KindAvailability, PrepaidOrderOut, PrepaidSessionOut
 from app.services import (
+    _as_utc,
     console_busy_lease,
     list_consoles,
+    paused_hold_remaining,
     seconds_remaining,
 )
+
+# Customer-facing lifecycle for a prepaid order (see compute_order_session).
+PHASE_QUEUED = "queued"  # paid, waiting for staff to accept
+PHASE_LIVE = "live"  # session running, countdown ticking
+PHASE_PAUSED = "paused"  # customer disconnected; remaining time banked
+PHASE_RECONNECTING = "reconnecting"  # customer re-requested; waiting for staff Accept
+PHASE_COMPLETED = "completed"  # all purchased time used
+PHASE_ENDED = "ended"  # revoked early by staff
+PHASE_CANCELLED = "cancelled"
+PHASE_EXPIRED = "expired"  # never started before the order expired
+TERMINAL_PHASES = frozenset({PHASE_COMPLETED, PHASE_ENDED, PHASE_CANCELLED, PHASE_EXPIRED})
 
 
 class BookingError(Exception):
@@ -76,7 +90,8 @@ def list_open_prepaid_orders(db: Session) -> list[PrepaidOrder]:
 def _blocking_seconds_for_kind(db: Session, settings: Settings, kind: str) -> tuple[int, bool]:
     """Return (max remaining seconds across busy consoles, has_free_online_console).
 
-    Paused leases do not block. Active uses ends_at remaining; pending uses
+    A paused lease only blocks while its rejoin hold lasts (``pause_rejoin_grace_sec``);
+    after that the console is free for anyone. Active uses ends_at remaining; pending uses
     banked remaining_seconds or the console default duration.
     """
     kind = (kind or "").strip().lower()
@@ -95,6 +110,9 @@ def _blocking_seconds_for_kind(db: Session, settings: Settings, kind: str) -> tu
             continue
         if busy.status == LeaseStatus.active:
             blocking = max(blocking, seconds_remaining(busy.ends_at))
+        elif busy.status == LeaseStatus.paused:
+            # Held for the pausing customer's rejoin window only.
+            blocking = max(blocking, paused_hold_remaining(busy))
         elif busy.status == LeaseStatus.pending:
             rem = int(busy.remaining_seconds or 0)
             if rem > 0:
@@ -167,8 +185,129 @@ def compute_order_queue(db: Session, settings: Settings, order: PrepaidOrder) ->
     return position, eta
 
 
+def _lease_for_order(db: Session, order: PrepaidOrder) -> Lease | None:
+    if order.lease_id:
+        lease = db.get(Lease, order.lease_id)
+        if lease is not None:
+            return lease
+    return db.scalar(
+        select(Lease)
+        .where(Lease.prepaid_order_id == order.id)
+        .order_by(Lease.created_at.desc())
+    )
+
+
+def _lease_audit_time(
+    db: Session, lease: Lease, actions: tuple[str, ...], *, latest: bool
+) -> datetime | None:
+    """Timestamp of the first/last audit row for this lease (survives lease row edits)."""
+    q = (
+        select(AuditLog.created_at)
+        .where(AuditLog.detail.like(f"lease={lease.id}%"))
+        .where(AuditLog.action.in_(actions))
+    )
+    q = q.order_by(AuditLog.created_at.desc() if latest else AuditLog.created_at.asc()).limit(1)
+    value = db.scalar(q)
+    return _as_utc(value) if value is not None else None
+
+
+def compute_order_session(
+    db: Session, order: PrepaidOrder
+) -> tuple[str, int, PrepaidSessionOut | None]:
+    """Return (phase, seconds_remaining, session) for customer-facing order status.
+
+    Read-only: never mutates leases or orders. Phases:
+      queued        open order waiting for staff Accept
+      live          linked lease active with time left (countdown = seconds_remaining)
+      paused        customer disconnected; banked time kept for reconnect
+      reconnecting  customer re-requested a paused lease; waiting for staff Accept
+      completed     lease expired/ended or no time left
+      ended         lease revoked early by staff
+      cancelled     order cancelled before use
+      expired       open order passed expires_at without being used
+    """
+    now = utcnow()
+    status = order.status
+
+    if status == PrepaidOrderStatus.cancelled.value:
+        return PHASE_CANCELLED, 0, None
+    if status == PrepaidOrderStatus.expired.value:
+        return PHASE_EXPIRED, 0, None
+    if status == PrepaidOrderStatus.open.value:
+        if order.expires_at is not None and _as_utc(order.expires_at) <= now:
+            return PHASE_EXPIRED, 0, None
+        return PHASE_QUEUED, 0, None
+
+    # linked / consumed → a lease exists (or was purged by admin cleanup).
+    lease = _lease_for_order(db, order)
+    if lease is None:
+        if status == PrepaidOrderStatus.consumed.value:
+            # The lease row is gone (admin "purge session data"): nothing is running, so never
+            # show a live session. Report it as closed by staff rather than "time used up".
+            return PHASE_ENDED, 0, None
+        return PHASE_QUEUED, 0, None
+
+    lease_status = lease.status
+    remaining = 0
+    ends_at = None
+    finished_at = None
+
+    if lease_status == LeaseStatus.active:
+        remaining = seconds_remaining(lease.ends_at)
+        if remaining > 0:
+            phase = PHASE_LIVE
+            ends_at = _as_utc(lease.ends_at)
+        else:
+            phase = PHASE_COMPLETED
+            finished_at = _as_utc(lease.ends_at)
+    elif lease_status == LeaseStatus.paused:
+        remaining = int(lease.remaining_seconds or 0)
+        phase = PHASE_PAUSED if remaining > 0 else PHASE_COMPLETED
+    elif lease_status == LeaseStatus.pending:
+        remaining = int(lease.remaining_seconds or 0)
+        phase = PHASE_RECONNECTING
+    elif lease_status == LeaseStatus.revoked:
+        phase = PHASE_ENDED
+    else:  # ended | expired
+        phase = PHASE_COMPLETED
+
+    if phase in TERMINAL_PHASES and finished_at is None:
+        finished_at = _lease_audit_time(
+            db,
+            lease,
+            ("lease_ended", "lease_expired", "lease_revoked"),
+            latest=True,
+        )
+        if finished_at is None:
+            end = _as_utc(lease.ends_at)
+            finished_at = end if end <= now else now
+
+    started_at = _lease_audit_time(db, lease, ("lease_approve",), latest=False) or (
+        _as_utc(lease.starts_at) if lease.starts_at else None
+    )
+    heartbeat = _as_utc(lease.last_heartbeat_at) if lease.last_heartbeat_at else None
+    # Paused: seconds left to rejoin before the console is released to other customers.
+    rejoin_seconds = paused_hold_remaining(lease) if phase == PHASE_PAUSED else 0
+
+    if phase in TERMINAL_PHASES:
+        remaining = 0
+
+    session = PrepaidSessionOut(
+        lease_id=lease.id,
+        lease_status=lease_status.value,
+        started_at=started_at,
+        ends_at=ends_at,
+        finished_at=finished_at if phase in TERMINAL_PHASES else None,
+        seconds_remaining=remaining,
+        last_heartbeat_at=heartbeat,
+        rejoin_seconds=rejoin_seconds,
+    )
+    return phase, remaining, session
+
+
 def prepaid_order_out(db: Session, settings: Settings, order: PrepaidOrder) -> PrepaidOrderOut:
     position, eta = compute_order_queue(db, settings, order)
+    phase, remaining, session = compute_order_session(db, order)
     return PrepaidOrderOut(
         order_id=order.id,
         external_order_id=order.external_order_id,
@@ -181,9 +320,13 @@ def prepaid_order_out(db: Session, settings: Settings, order: PrepaidOrder) -> P
         customer_label=order.customer_label or "",
         amount=order.amount or "",
         currency=order.currency or "",
-        lease_id=order.lease_id,
+        lease_id=order.lease_id or (session.lease_id if session else None),
         created_at=order.created_at,
         expires_at=order.expires_at,
+        phase=phase,
+        seconds_remaining=remaining,
+        server_time=utcnow(),
+        session=session,
     )
 
 
@@ -273,10 +416,16 @@ def get_prepaid_order(db: Session, order_id: str) -> PrepaidOrder | None:
     )
 
 
-def list_prepaid_orders(db: Session, status: str | None = None) -> list[PrepaidOrder]:
+def list_prepaid_orders(
+    db: Session,
+    status: str | None = None,
+    external_ids: list[str] | None = None,
+) -> list[PrepaidOrder]:
     q = select(PrepaidOrder).order_by(PrepaidOrder.created_at.desc())
     if status:
         q = q.where(PrepaidOrder.status == status.strip().lower())
+    if external_ids:
+        q = q.where(PrepaidOrder.external_order_id.in_(external_ids))
     return list(db.scalars(q).all())
 
 

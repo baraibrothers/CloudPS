@@ -19,12 +19,6 @@
     ol { margin: .5rem 0 0; padding-left: 1.25rem; color: #9bb0c7; }
     ol li { margin: .35rem 0; }
     strong { color: #fff; font-weight: 600; }
-    .prev { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid #2a2a2a; }
-    .prev h2 { margin: 0 0 .55rem; font-size: 1rem; font-weight: 600; }
-    .prev ul { list-style: none; margin: 0; padding: 0; }
-    .prev li { margin: .4rem 0; }
-    .prev .hint { font-size: .85rem; margin-top: .55rem; }
-    #prev-list:empty::before { content: "No earlier builds available yet."; color: #9bb0c7; font-size: .9rem; }
   </style>
 </head>
 <body>
@@ -40,56 +34,18 @@
       <li>The first launch may take a few minutes while it finishes setup.</li>
     </ol>
 
-    <section class="prev" id="prev-section">
-      <h2>Previous versions</h2>
-      <ul id="prev-list"></ul>
-      <p class="muted hint">Up to 3 recent builds are kept for download.</p>
-    </section>
-
     <p class="muted" style="margin-top:1.25rem;font-size:.85rem"><a href="https://cloudps5.knightflix.in/">Staff sign-in</a></p>
   </main>
   <script>
     (function () {
       var verEl = document.getElementById("build-version");
-      var listEl = document.getElementById("prev-list");
-
-      function renderVersions(doc, fallbackCurrent) {
-        var current = (doc && doc.current) || fallbackCurrent || "";
-        if (current) verEl.textContent = current;
-
-        var versions = (doc && doc.versions) || [];
-        listEl.innerHTML = "";
-        versions.forEach(function (v, idx) {
-          if (!v || !v.version || !v.file) return;
-          // Skip the newest entry in "previous" — it's the current download above.
-          if (idx === 0 && current && v.version === current) return;
-          var li = document.createElement("li");
-          var a = document.createElement("a");
-          a.href = v.url || v.file;
-          a.textContent = "CloudPS " + v.version;
-          li.appendChild(a);
-          listEl.appendChild(li);
+      fetch("update-manifest.json", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; })
+        .then(function (manifest) {
+          var v = manifest && manifest.version ? String(manifest.version) : "";
+          verEl.textContent = v || "latest";
         });
-      }
-
-      Promise.all([
-        fetch("update-manifest.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-        fetch("versions.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
-      ]).then(function (pair) {
-        var manifest = pair[0];
-        var versions = pair[1];
-        var fallback = manifest && manifest.version ? String(manifest.version) : "";
-        if (!versions && fallback) {
-          versions = {
-            current: fallback,
-            versions: [{ version: fallback, file: "cloudps-share.zip", url: "cloudps-share.zip" }]
-          };
-        }
-        renderVersions(versions, fallback);
-        if (!verEl.textContent || verEl.textContent === "…") {
-          verEl.textContent = fallback || "latest";
-        }
-      });
     })();
   </script>
 </body>

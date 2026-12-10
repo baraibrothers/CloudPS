@@ -1,9 +1,24 @@
-# Session log
+﻿# Session log
 
 Ongoing decisions and gotchas. Newest at top. No secrets.
 
+## 2026-12-11 (pause rejoin hold)
+- Customer-reported: PS5 showed In use / Session live with nobody on it. Chromebox check: only an open, never-started prepaid order (queue wait) + admin 'purge session data' had deleted the lease; nothing was running. Deployed server predated the booking `phase` API (needs push-chiaki-stack).
+- Added 2-minute rejoin hold: `PAUSE_REJOIN_GRACE_SEC` (default 120). `services.paused_hold_remaining` / `console_busy_lease` / `blocking_lease` treat a paused lease as holding its console only inside the window (owner ignored for own reconnect). After it lapses the console is free for anyone; banked time is kept.
+- Booking API: `session.rejoin_seconds`; availability `blocking_seconds` includes the hold; consumed order with purged lease -> `ended` (was `completed`).
+- Tests: 3 new + updated `test_pause_banks_time_and_rerequest_needs_admin` (44 pass).
+
+## 2026-12-11 (booking session status)
+
+- **GameVault order page contract**: GameVault shows live “time left” from `GET /v1/booking/orders/{external_order_id}` → `phase` + `session.ends_at` + `server_time` (skew-corrected countdown). Pause (customer disconnect) banks time → `paused`; customer reopening CloudPS → `reconnecting` until staff Accept; sweeper expiry → `completed`; admin Revoke → `ended`.
+- **Don’t confuse with GameVault “not found” errors**: GameVault `Software order was not found` was a wrong-route UI bug, not missing prepaid rows. `prepaid_orders` live in `/var/lib/cloudps/session.db` and were intact.
+- Purge (`purge-session-data`) removes leases/audit; prepaid rows stay. A `consumed` order whose lease row was purged reads as `completed` with `session: null` (by design).
+
 ## 2026-12-11
 
+- **Release SSH preflight**: `build-chiaki-share` (Release) asks `CHROMEBOX_SSH_PASS` / prompts for password and proves paramiko login **before** bumping version / CMake / GitHub JSON. Port-22-only was not enough. Password is reused for the later Chromebox upload.
+- **Download versions**: Keep **one** build only. Download page has no previous-version section. Release `KEEP_VERSIONED=1`; push must preserve `client-files/cloudps-share-*.zip` (exclude from rsync `--delete`) or a stack deploy will delete the versioned archive again.
+- **Admin console redesign**: Templates only (`dashboard.html`, `login.html`). Tab state lives in URL hash + `localStorage` key `cloudps.admin.view`. Live updates come from polling `GET /v1/admin/leases` (signature diff) then swapping `[data-live]` panels from a re-fetched `/`; panels with focused/dirty inputs are never swapped. Tests look for strings "Paused leases", "Set remaining", "Pending requests", "WAITING", "Accept", "Tailscale (for CloudPS clients)" — keep them if editing the template.
 - **Data isolation (booking-safe)**: Durable CloudPS state is `/var/lib/cloudps/session.db` (bind-mount), secrets stay in `/opt/cloudps/.env`. Push must never wipe either; same contract as GameXVault `/var/lib/gamexvault`. Legacy named volumes migrate once, never pruned.
 - **GameVault booking ownership**: CloudPS = leases + `/v1/booking/*` + dashboard Accept link; GameVault = UPI + Cloud Admin UI + rental SKUs. `external_order_id` = GameVault `orders.id` only (not payment id). Auth failures are flat 401 `BOOKING_UNAUTHORIZED` (not nested FastAPI detail).
 - **Deploy**: after shipping booking code, put `BOOKING_API_KEY` in Chromebox `/opt/cloudps` `.env` (never commit). Redeploy via `scripts/deploy-session-server.ps1` / `push-chiaki-stack.ps1`.

@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     session_default_minutes: int = 60
     heartbeat_interval_sec: int = 15
     heartbeat_grace_sec: int = 90
+    # After a session is paused (disconnect), the console stays reserved for that customer
+    # this long so they can rejoin. When it lapses the console is free for anyone again;
+    # the customer keeps their banked time and can resume once a console is free (0 = no hold).
+    pause_rejoin_grace_sec: int = 120
     sweeper_interval_sec: int = 15
     tailscale_auth_key: str = ""  # tskey-auth-… handed to Chiaki clients
     tailscale_api_key: str = ""  # optional tskey-api-… for mint/cleanup

@@ -1,21 +1,11 @@
 {
-  "current": "1.10.6",
-  "updatedAt": "2026-12-09T22:33:46Z",
+  "current": "1.10.7",
+  "updatedAt": "2026-12-10T07:04:25Z",
   "versions": [
     {
-      "version": "1.10.6",
-      "file": "cloudps-share-1.10.6.zip",
-      "url": "cloudps-share-1.10.6.zip"
-    },
-    {
-      "version": "1.10.5",
-      "file": "cloudps-share-1.10.5.zip",
-      "url": "cloudps-share-1.10.5.zip"
-    },
-    {
-      "version": "1.10.4",
-      "file": "cloudps-share-1.10.4.zip",
-      "url": "cloudps-share-1.10.4.zip"
+      "version": "1.10.7",
+      "file": "cloudps-share-1.10.7.zip",
+      "url": "cloudps-share-1.10.7.zip"
     }
   ]
 }

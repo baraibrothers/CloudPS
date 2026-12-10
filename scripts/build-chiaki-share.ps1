@@ -9,9 +9,9 @@
     Build + package locally only. No Chromebox upload, no release JSON.
 
   Release (N):
-    FIRST checks Chromebox SSH is reachable (LAN / Tailscale hop). Aborts with no
-    version bump and no build if Chromebox is down. Then bumps version from live
-    ps5cloud.json, package, write update-manifest, upload zip(+versioned)+manifest
+    FIRST asks for the Chromebox SSH password and proves login (LAN / Tailscale hop).
+    Aborts with no version bump and no build if SSH auth fails. Then bumps version
+    from live ps5cloud.json, package, write update-manifest, upload zip(+versioned)+manifest
     to Chromebox client-files, then push ps5cloud.json via .github/token.txt.
 
   Use -PackageOnly to skip the full bootstrap/build and only package an existing exe.
@@ -73,7 +73,7 @@ if (-not $Testing -and -not $Release) {
         Write-Host ""
         Write-Host "Are you doing testing?" -ForegroundColor Cyan
         Write-Host "  Y = Testing  — build locally only (no Chromebox upload, no release JSON)"
-        Write-Host "  N = Release  — requires Chromebox SSH first, then version bump + upload + GitHub JSON"
+        Write-Host "  N = Release  — asks Chromebox SSH password + proves login first, then version bump + upload + GitHub JSON"
         $ans = Read-Host "Testing (Y/N)"
         if ($ans -match '^[Yy]') { $Testing = $true } else { $Release = $true }
     } else {
@@ -126,27 +126,117 @@ function Get-ChromeboxHostCandidates([string]$Preferred) {
     return $list
 }
 
+function Request-ChromeboxSshPassword {
+    <# Ask once up front; reused for preflight login + later Chromebox upload. #>
+    if ($env:CHROMEBOX_SSH_PASS) {
+        Write-Host "Using CHROMEBOX_SSH_PASS from environment (not echoed)." -ForegroundColor DarkGray
+        return
+    }
+    if (-not [Environment]::UserInteractive) {
+        throw "RELEASE ABORTED: set CHROMEBOX_SSH_PASS for non-interactive release. No version bump, no build."
+    }
+    $hostHint = if ($env:CHROMEBOX_HOST) { $env:CHROMEBOX_HOST } else { "192.168.1.7" }
+    Write-Host ""
+    Write-Host "Chromebox SSH password is required BEFORE any version bump or build." -ForegroundColor Cyan
+    Write-Host "Enter password for root@${hostHint} (not stored in git):" -ForegroundColor Cyan
+    $secure = Read-Host -AsSecureString "Password"
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        $env:CHROMEBOX_SSH_PASS = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    if (-not $env:CHROMEBOX_SSH_PASS) {
+        throw "RELEASE ABORTED: Chromebox password required. No version bump, no build."
+    }
+}
+
+function Test-ChromeboxSshLogin {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetHost,
+        [int]$TimeoutSec = 20
+    )
+    if (-not $env:CHROMEBOX_SSH_PASS) { return $false }
+    $pyFile = Join-Path $env:TEMP ("cloudps-ssh-preflight-{0}.py" -f [guid]::NewGuid().ToString("n"))
+    $pyBody = @'
+import os, sys
+try:
+    import paramiko
+except ImportError:
+    import subprocess
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "paramiko"])
+    import paramiko
+host = os.environ["CHROMEBOX_SSH_HOST"]
+password = os.environ["CHROMEBOX_SSH_PASS"]
+timeout = int(os.environ.get("CHROMEBOX_SSH_TIMEOUT", "20"))
+client = paramiko.SSHClient()
+client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+try:
+    client.connect(host, username="root", password=password, timeout=timeout, allow_agent=False, look_for_keys=False)
+    stdin, stdout, stderr = client.exec_command("echo cloudps-ssh-ok", timeout=timeout)
+    out = (stdout.read() or b"").decode("utf-8", "replace").strip()
+    code = stdout.channel.recv_exit_status()
+    client.close()
+    if code != 0 or "cloudps-ssh-ok" not in out:
+        raise SystemExit(2)
+except Exception as e:
+    print(f"ssh_login_failed: {e}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"ssh_login_ok:{host}", flush=True)
+'@
+    $prevHost = $env:CHROMEBOX_SSH_HOST
+    $prevTimeout = $env:CHROMEBOX_SSH_TIMEOUT
+    try {
+        Set-Content -Path $pyFile -Value $pyBody -Encoding UTF8
+        $env:CHROMEBOX_SSH_HOST = $TargetHost
+        $env:CHROMEBOX_SSH_TIMEOUT = [string]$TimeoutSec
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $output = & python $pyFile 2>&1
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($code -eq 0) {
+            Write-Host "Chromebox SSH login OK: root@${TargetHost}" -ForegroundColor Green
+            return $true
+        }
+        $msg = ($output | Out-String).Trim()
+        if ($msg) { Write-Host "  SSH login failed on ${TargetHost}: $msg" -ForegroundColor DarkYellow }
+        else { Write-Host "  SSH login failed on ${TargetHost}" -ForegroundColor DarkYellow }
+        return $false
+    } finally {
+        Remove-Item -Force $pyFile -ErrorAction SilentlyContinue
+        if ($null -eq $prevHost) { Remove-Item Env:CHROMEBOX_SSH_HOST -ErrorAction SilentlyContinue }
+        else { $env:CHROMEBOX_SSH_HOST = $prevHost }
+        if ($null -eq $prevTimeout) { Remove-Item Env:CHROMEBOX_SSH_TIMEOUT -ErrorAction SilentlyContinue }
+        else { $env:CHROMEBOX_SSH_TIMEOUT = $prevTimeout }
+    }
+}
+
 function Ensure-ChromeboxReachableForRelease {
     <#
-      Release preflight: Chromebox SSH must be up BEFORE any version bump or build.
+      Release preflight: ask SSH password + prove login BEFORE any version bump or build.
       Tries LAN/Tailscale IPs, then optional session-grant Tailscale hop (same as push-chiaki-stack).
     #>
     $preferred = if ($env:CHROMEBOX_HOST) { $env:CHROMEBOX_HOST } else { "192.168.1.7" }
     Write-Host ""
-    Write-Host "Release preflight: checking Chromebox SSH before version bump / build..." -ForegroundColor Cyan
+    Write-Host "Release preflight: Chromebox SSH password + login before version bump / build..." -ForegroundColor Cyan
+    Request-ChromeboxSshPassword
 
     foreach ($h in (Get-ChromeboxHostCandidates $preferred)) {
-        if (Test-TcpOpen $h 22 2500) {
-            Write-Host "Chromebox SSH OK: ${h}:22" -ForegroundColor Green
+        if (-not (Test-TcpOpen $h 22 2500)) {
+            Write-Host "  SSH port closed: ${h}:22"
+            continue
+        }
+        Write-Host "  Port 22 open on ${h} — trying password login..."
+        if (Test-ChromeboxSshLogin -TargetHost $h) {
             $env:CHROMEBOX_HOST = $h
             return $h
         }
-        Write-Host "  SSH not open: ${h}:22"
     }
 
     $ts = Join-Path ${env:ProgramFiles} "Tailscale\tailscale.exe"
     if (-not (Test-Path $ts)) {
-        throw "RELEASE ABORTED: Chromebox SSH unreachable ($((Get-ChromeboxHostCandidates $preferred) -join ', ')). Install/join Tailscale (haos 192.168.1.0/24) or set CHROMEBOX_HOST. No version bump, no build."
+        throw "RELEASE ABORTED: Chromebox SSH login failed ($((Get-ChromeboxHostCandidates $preferred) -join ', ')). Check password / Tailscale (haos 192.168.1.0/24) or set CHROMEBOX_HOST. No version bump, no build."
     }
 
     Write-Host "Trying Tailscale hop so Chromebox 192.168.1.7 is routable via haos..." -ForegroundColor Yellow
@@ -187,16 +277,17 @@ function Ensure-ChromeboxReachableForRelease {
     }
 
     foreach ($h in (Get-ChromeboxHostCandidates $preferred)) {
-        if (Test-TcpOpen $h 22 3500) {
-            Write-Host "Chromebox SSH OK after Tailscale: ${h}:22" -ForegroundColor Green
+        if (-not (Test-TcpOpen $h 22 3500)) { continue }
+        Write-Host "  Port 22 open on ${h} after Tailscale — trying password login..."
+        if (Test-ChromeboxSshLogin -TargetHost $h) {
             $env:CHROMEBOX_HOST = $h
             return $h
         }
     }
-    throw "RELEASE ABORTED: Chromebox SSH still unreachable. Join Tailscale (accept haos 192.168.1.0/24) or use LAN, then retry. No version bump, no build."
+    throw "RELEASE ABORTED: Chromebox SSH login still failed (wrong password or unreachable). Fix LAN/Tailscale/password, then retry. No version bump, no build."
 }
 
-# Release must prove Chromebox is reachable BEFORE bumping CMake / building / publishing.
+# Release must prove Chromebox SSH login BEFORE bumping CMake / building / publishing.
 if ($IsRelease) {
     $null = Ensure-ChromeboxReachableForRelease
 }
@@ -283,18 +374,11 @@ function Publish-ClientFilesToChromebox {
     $hostName = if ($env:CHROMEBOX_HOST) { $env:CHROMEBOX_HOST } else { "192.168.1.7" }
     $remoteDir = if ($env:CHROMEBOX_REMOTE_DIR) { $env:CHROMEBOX_REMOTE_DIR } else { "/opt/cloudps" }
     if (-not $env:CHROMEBOX_SSH_PASS) {
-        if (-not [Environment]::UserInteractive) {
-            throw "CHROMEBOX_SSH_PASS required for non-interactive Chromebox upload"
+        # Release preflight normally already collected + verified this; keep a fallback for callers.
+        Request-ChromeboxSshPassword
+        if (-not (Test-ChromeboxSshLogin -TargetHost $hostName)) {
+            throw "Chromebox SSH login failed for root@$hostName — upload aborted"
         }
-        Write-Host "Enter Chromebox SSH password (root@$hostName) — not stored in git:" -ForegroundColor Cyan
-        $secure = Read-Host -AsSecureString "Password"
-        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-        try {
-            $env:CHROMEBOX_SSH_PASS = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-        } finally {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-        }
-        if (-not $env:CHROMEBOX_SSH_PASS) { throw "Chromebox password required for release upload" }
     }
 
     # Write a temp .py file — `python -c` via PowerShell strips quotes and breaks the script.
@@ -319,7 +403,7 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "paramiko"])
     import paramiko
 
-KEEP_VERSIONED = 3
+KEEP_VERSIONED = 1
 VERSIONED_RE = re.compile(r"^cloudps-share-(\d+)\.(\d+)\.(\d+)\.zip$")
 
 host = os.environ.get("CHROMEBOX_HOST", "192.168.1.7")
@@ -343,7 +427,7 @@ for local, rem in files:
     print(f"upload {local.name} -> {rem} ({local.stat().st_size / 1e6:.1f} MB)", flush=True)
     sftp.put(str(local), rem)
 
-# Keep only the newest N versioned archives (cloudps-share-X.Y.Z.zip).
+# Keep only the newest versioned archive (cloudps-share-X.Y.Z.zip).
 # Leave cloudps-share.zip / manifest / index / logo alone.
 versioned = []
 for name in sftp.listdir(client_files):
@@ -360,7 +444,7 @@ for ver, name in versioned[KEEP_VERSIONED:]:
     print(f"prune old version {name} (keep {KEEP_VERSIONED})", flush=True)
     sftp.remove(rem)
 
-# versions.json powers the download page "Previous versions" list
+# versions.json records the single retained build (download page shows current only).
 import json
 from datetime import datetime, timezone
 versions_doc = {
@@ -1034,7 +1118,7 @@ if (-not $SkipZip) {
         Copy-Item $ShareZip $versionedLocal -Force
         Write-Host "Wrote versioned zip: $versionedLocal"
 
-        # Local mirror: keep only newest 3 versioned archives
+        # Local mirror: keep only the newest versioned archive
         $localVersioned = @(Get-ChildItem -Path $ClientFiles -Filter "cloudps-share-*.zip" -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^cloudps-share-\d+\.\d+\.\d+\.zip$' } |
             Sort-Object {
@@ -1042,7 +1126,7 @@ if (-not $SkipZip) {
                     [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
                 } else { [version]"0.0.0" }
             } -Descending)
-        foreach ($old in $localVersioned | Select-Object -Skip 3) {
+        foreach ($old in $localVersioned | Select-Object -Skip 1) {
             Write-Host "Prune local old version: $($old.Name)"
             Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
         }

@@ -31,6 +31,7 @@ from app.services import (
     get_or_create_console,
     heartbeat_lease,
     pause_lease,
+    paused_hold_remaining,
     pick_available_console,
     register_device,
     request_session,
@@ -103,7 +104,11 @@ def sessions_status(
     if not lease:
         return SessionStatus(busy=False)
     holder = db.get(Device, lease.device_id)
-    remaining = seconds_remaining(lease.ends_at) if lease.status == LeaseStatus.active else 0
+    if lease.status == LeaseStatus.active:
+        remaining = seconds_remaining(lease.ends_at)
+    else:
+        # Paused-but-held: report how long the console stays reserved for the pausing customer.
+        remaining = paused_hold_remaining(lease)
     return SessionStatus(
         busy=True,
         active_lease_id=lease.id,
@@ -131,7 +136,7 @@ async def sessions_request(
         remaining = (
             seconds_remaining(exc.lease.ends_at)
             if exc.lease.status == LeaseStatus.active
-            else 0
+            else paused_hold_remaining(exc.lease)
         )
         body = SessionBusy(
             active_lease_id=exc.lease.id,

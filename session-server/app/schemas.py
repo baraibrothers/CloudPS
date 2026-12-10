@@ -143,6 +143,26 @@ class PrepaidOrderCreate(BaseModel):
     expires_at: datetime | None = None
 
 
+class PrepaidSessionOut(BaseModel):
+    """Live view of the lease linked to a prepaid order (customer-facing progress)."""
+
+    lease_id: str
+    # pending | active | paused | ended | revoked | expired
+    lease_status: str
+    # First time this order went live (Accept). Falls back to the current run start.
+    started_at: UtcDateTime | None = None
+    # Wall-clock end for the *current* run; only set while the session is live.
+    ends_at: UtcDateTime | None = None
+    # When a finished session stopped (ended / expired / revoked); None while in progress.
+    finished_at: UtcDateTime | None = None
+    # live: countdown; paused/reconnecting: banked time; finished: 0
+    seconds_remaining: int = 0
+    last_heartbeat_at: UtcDateTime | None = None
+    # paused only: seconds left to rejoin before the console is released to other customers
+    # (0 = hold lapsed; the banked time is kept and resumes once a console is free).
+    rejoin_seconds: int = 0
+
+
 class PrepaidOrderOut(BaseModel):
     order_id: str
     external_order_id: str
@@ -158,6 +178,14 @@ class PrepaidOrderOut(BaseModel):
     lease_id: str | None = None
     created_at: UtcDateTime
     expires_at: UtcDateTime | None = None
+    # Customer-facing lifecycle (additive; older clients can ignore):
+    #   queued | live | paused | reconnecting | completed | ended | cancelled | expired
+    phase: str = "queued"
+    # Same value as session.seconds_remaining when a session exists, else 0.
+    seconds_remaining: int = 0
+    # Server clock (UTC) so clients can correct local clock skew for countdowns.
+    server_time: UtcDateTime | None = None
+    session: PrepaidSessionOut | None = None
 
 
 class RegistKeysIn(BaseModel):

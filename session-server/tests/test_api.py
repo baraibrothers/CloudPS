@@ -214,7 +214,10 @@ def test_pause_banks_time_and_rerequest_needs_admin(client: TestClient, register
     assert body["status"] == "paused"
     assert body["remaining_seconds"] > 0
     assert body["remaining_seconds"] <= rem_before
-    assert client.get("/v1/sessions/status").json()["busy"] is False
+    # Console stays reserved for this customer during the rejoin window (pause_rejoin_grace_sec).
+    held = client.get("/v1/sessions/status").json()
+    assert held["busy"] is True
+    assert 0 < held["seconds_remaining"] <= 120
 
     lease = db.get(Lease, lease_id)
     assert lease is not None

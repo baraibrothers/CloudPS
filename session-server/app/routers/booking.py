@@ -59,10 +59,17 @@ def booking_create_order(
 @router.get("/v1/booking/orders", response_model=list[PrepaidOrderOut])
 def booking_list_orders(
     status: str | None = Query(default=None),
+    ids: str | None = Query(
+        default=None,
+        description="Comma-separated external_order_id values (max 200) for batch status sync.",
+    ),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
-    orders = list_prepaid_orders(db, status=status)
+    external_ids = [part.strip() for part in (ids or "").split(",") if part.strip()][:200]
+    if ids is not None and not external_ids:
+        return []
+    orders = list_prepaid_orders(db, status=status, external_ids=external_ids or None)
     return [prepaid_order_out(db, settings, o) for o in orders]
 
 

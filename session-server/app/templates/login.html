@@ -5,29 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link rel="icon" href="/static/favicon.png" type="image/png"/>
   <link rel="apple-touch-icon" href="/static/favicon.png"/>
-  <title>CloudPS Admin</title>
+  <title>CloudPS Admin Console · Sign in</title>
   <style>
-    :root { color-scheme: dark; --bg:#000; --card:#111; --text:#fff; --muted:#9bb0c7; --accent:#e10600; --line:#2a2a2a; }
-    body { margin:0; min-height:100vh; display:grid; place-items:center; font-family:Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--text); }
-    .card { width:min(420px,92vw); background:var(--card); border:1px solid var(--line); border-radius:14px; padding:1.5rem; }
-    img.logo { display:block; width:min(340px,100%); height:auto; margin:0 auto 1rem; }
-    h1 { margin:0 0 .35rem; font-size:1.2rem; text-align:center; }
-    .muted { color:var(--muted); font-size:.9rem; text-align:center; margin:0 0 1rem; }
-    label { display:block; font-size:.85rem; margin-bottom:.35rem; color:var(--muted); }
-    input { width:100%; box-sizing:border-box; padding:.6rem .7rem; border-radius:8px; border:1px solid var(--line); background:#0a0a0a; color:var(--text); }
-    button { margin-top:.85rem; width:100%; padding:.55rem .8rem; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:700; cursor:pointer; }
-    .err { color:#ff8e8e; margin:.5rem 0 0; font-size:.9rem; }
+    :root { color-scheme: dark; --bg:#07080b; --surface:#0e1015; --text:#eef1f6; --muted:#8a94a7; --faint:#5d667a; --accent:#e10600; --accent-2:#ff3b30; --line:#232734; --line-2:#2f3545; --danger:#f87171; --info:#60a5fa; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; padding:1.25rem; font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif; font-size:14px; color:var(--text); -webkit-font-smoothing:antialiased;
+      background:radial-gradient(900px 500px at 15% -10%, rgba(225,6,0,.18), transparent 60%), radial-gradient(700px 420px at 100% 110%, rgba(96,165,250,.10), transparent 60%), var(--bg); }
+    .card { width:min(420px,100%); background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:2rem 1.75rem 1.75rem; box-shadow:0 24px 60px rgba(0,0,0,.45); }
+    img.logo { display:block; width:min(260px,80%); height:auto; margin:0 auto 1.25rem; }
+    h1 { margin:0; font-size:1.3rem; text-align:center; font-weight:700; }
+    .sub { margin:.35rem 0 1.5rem; text-align:center; color:var(--muted); }
+    label { display:block; font-size:.75rem; font-weight:600; color:var(--muted); margin-bottom:.35rem; letter-spacing:.02em; }
+    input { width:100%; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line-2); border-radius:9px; padding:.65rem .8rem; transition:border-color .12s, box-shadow .12s; }
+    input:focus { outline:none; border-color:var(--info); box-shadow:0 0 0 3px rgba(96,165,250,.16); }
+    button { margin-top:1.1rem; width:100%; font:inherit; font-weight:700; padding:.7rem .9rem; border:0; border-radius:9px; background:var(--accent); color:#fff; cursor:pointer; transition:background .12s, transform .05s; }
+    button:hover { background:var(--accent-2); }
+    button:active { transform:translateY(1px); }
+    .err { margin:.8rem 0 0; padding:.55rem .75rem; border-radius:8px; background:rgba(248,113,113,.14); border:1px solid rgba(248,113,113,.35); color:var(--danger); font-size:.85rem; }
+    .foot { margin-top:1.25rem; text-align:center; color:var(--faint); font-size:.75rem; }
   </style>
 </head>
 <body>
   <form class="card" method="post" action="/login">
     <img class="logo" src="/static/logo.png" alt="GameXVault"/>
-    <h1>CloudPS</h1>
-    <p class="muted">Admin login for PlayStation lease management</p>
+    <h1>CloudPS Admin Console</h1>
+    <p class="sub">Sign in to manage PlayStation sessions</p>
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required autofocus/>
-    {% if error %}<p class="err">{{ error }}</p>{% endif %}
+    {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
     <button type="submit">Sign in</button>
+    <p class="foot">Authorized administrators only</p>
   </form>
 </body>
 </html>

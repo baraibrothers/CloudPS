@@ -2,6 +2,35 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-11 — Booking API: customer session phase + live time left
+
+- **What**: `/v1/booking/orders*` responses now include additive, read-only `phase` (`queued|live|paused|reconnecting|completed|ended|cancelled|expired`), `seconds_remaining`, `server_time`, and a `session` object (`lease_id`, `lease_status`, `started_at`, `ends_at`, `finished_at`, `seconds_remaining`, `last_heartbeat_at`). `GET /v1/booking/orders?ids=a,b,c` batch-filters by `external_order_id` (max 200).
+- **Why**: GameVault’s Cloud Play order page needs a professional timeline, a realtime “time left” countdown, and a “session completed” state — previously the API only said `open|consumed` with no lease info, so GameVault could not tell live from finished.
+- **Design**: Derived from the linked lease at read time (no schema/data changes, no writes). Overdue-but-not-yet-swept active leases already read as `completed`. `started_at` = first `lease_approve` audit row (stable across pause/resume); `finished_at` = last `lease_ended|expired|revoked` audit row (fallback: lease `ends_at`). Paused/reconnecting expose banked seconds. Terminal phases are final so clients can stop polling.
+- **Paths**: `session-server/app/booking.py` (`compute_order_session`, `prepaid_order_out`, `list_prepaid_orders`), `app/schemas.py` (`PrepaidSessionOut`, `PrepaidOrderOut`), `app/routers/booking.py` (`ids` filter), `tests/test_booking.py` (+6 tests, 41 total), `session-server/README.md`.
+- **Compatibility**: purely additive JSON; existing GameVault fields unchanged. No DB migration, `/var/lib/cloudps` untouched. Auto-update/release files not touched.
+- **Needs**: redeploy session-server (`scripts/push-chiaki-stack` — data-preserving). GameVault falls back to its own stored snapshot until then.
+
+## 2026-12-11 — Release asks SSH password + proves login before version bump
+
+- **What**: `build-chiaki-share` Release mode prompts for Chromebox SSH password (or uses `CHROMEBOX_SSH_PASS`) and verifies a real `root@` login via paramiko before bumping version / CMake / publishing JSON. Password is reused for the Chromebox upload.
+- **Why**: Port-22 open was not enough; wrong/missing password used to fail only after version was already registered.
+- **Paths**: `scripts/build-chiaki-share.ps1`, `scripts/build-chiaki-share.bat`, `docs/setup/cloudps-auto-update.md`.
+
+## 2026-12-11 — Download page: current build only (no previous links)
+
+- **What**: Removed “Previous versions” from `chiaki-stack/client-files/index.html`. Release keeps **1** versioned zip (`KEEP_VERSIONED=1` + local prune). `versions.json` records only the current build. `push-chiaki-stack` now excludes `client-files/cloudps-share-*.zip` from `rsync --delete` so stack deploys no longer wipe the retained archive.
+- **Why**: Previous-version links 404’d after stack push deleted versioned zips while leaving a stale `versions.json`.
+- **Paths**: `chiaki-stack/client-files/index.html`, `versions.json`, `scripts/build-chiaki-share.ps1`, `scripts/push-chiaki-stack.py`, `docs/setup/cloudps-auto-update.md`.
+
+## 2026-12-11 — Admin console redesign + realtime timers
+
+- **What**: Dashboard rebuilt as a dark sidebar admin console (Overview, Sessions, Prepaid orders, Consoles, Tailscale, Devices, Audit log) with hash-routed views (last view remembered in `localStorage`, so POST redirects land back on the same tab). Login page restyled. Layout only: no routes, form actions, field names, or `confirm()` guards changed.
+- **Realtime**: per-timer countdown on a monotonic clock; polls read-only `GET /v1/admin/leases` every 2s and soft-refreshes the panels (`data-live`) the moment a lease starts/pauses/ends/changes (skips panels being edited); 15s fallback refresh; refresh on tab focus; `<noscript>` meta-refresh fallback. Timer turns amber under 10 min, red under 2 min.
+- **Why**: Old page was a single long scroll and timers only moved on manual reload.
+- **Paths**: `session-server/app/templates/dashboard.html`, `session-server/app/templates/login.html`. Tests (35) pass unchanged.
+- **Follow-ups**: none.
+
 ## 2026-12-11 — Durable CloudPS data bind-mount (booking-safe deploys)
 
 - **What**: Session SQLite moves to host bind-mount `/var/lib/cloudps` → `/data` (was named volume `cloudps-session-data`). `push-chiaki-stack` migrates legacy volumes once, never overwrites `.env`, never volume-prunes; verifies `session.db` + `BOOKING_API_KEY` presence after recreate. Admin purge still skips `prepaid_orders`.
@@ -294,3 +323,10 @@ Append new entries at the top. Do not put secrets here.
   - Client download: **18081**
   - Push: `scripts/push-chiaki-stack.bat` / `.ps1`
 - **Docs**: `docs/setup/managed-session.md`, `docs/setup/share-and-deploy.md`, `chiaki-stack/README.md`
+
+
+## 2026-12-11 — Pause rejoin hold (2 min)
+- **What**: A paused session keeps its console reserved for the pausing customer for `PAUSE_REJOIN_GRACE_SEC` (default 120). After that the console is free for anyone; the customer keeps banked time.
+- **Why**: Brief disconnects shouldn't lose the console, but an abandoned pause must not block others.
+- **Key paths**: `session-server/app/services.py` (`paused_hold_remaining`, `console_busy_lease`), `app/booking.py` (availability + `session.rejoin_seconds`), `app/config.py`.
+- **Docs**: `session-server/README.md` (Booking API).

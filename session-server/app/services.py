@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.capture import CaptureError, capture_bundle
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.console_probe import probe_console_host
 from app.models import (
     AuditLog,
@@ -104,14 +104,57 @@ def default_target_for_kind(kind: str) -> int:
     return TARGET_PS5
 
 
-def console_busy_lease(db: Session, console_id: int) -> Lease | None:
-    """Pending or active lease holding this console."""
-    return db.scalar(
+def paused_hold_remaining(lease: Lease) -> int:
+    """Seconds left of the post-pause rejoin hold (0 = not held / already lapsed).
+
+    ``pause_lease`` freezes ``ends_at`` at the pause instant, so ``ends_at`` is the pause
+    time for paused leases (no extra column needed; survives restarts).
+    """
+    if lease.status != LeaseStatus.paused or int(lease.remaining_seconds or 0) <= 0:
+        return 0
+    grace = int(get_settings().pause_rejoin_grace_sec or 0)
+    if grace <= 0:
+        return 0
+    held_until = _as_utc(lease.ends_at) + timedelta(seconds=grace)
+    return max(0, int((held_until - utcnow()).total_seconds()))
+
+
+def console_busy_lease(
+    db: Session, console_id: int, *, ignore_device_id: str | None = None
+) -> Lease | None:
+    """Lease holding this console: pending, active, or paused still inside its rejoin hold.
+
+    ``ignore_device_id`` lets the pausing customer see the console as free for *their own*
+    reconnect while it is still held for them.
+    """
+    busy = db.scalar(
         select(Lease)
         .where(Lease.console_id == console_id)
         .where(Lease.status.in_([LeaseStatus.pending, LeaseStatus.active]))
         .order_by(Lease.created_at.desc())
     )
+    if busy is not None:
+        return busy
+    return _held_paused_lease(db, console_id, ignore_device_id=ignore_device_id)
+
+
+def _held_paused_lease(
+    db: Session, console_id: int | None = None, *, ignore_device_id: str | None = None
+) -> Lease | None:
+    query = (
+        select(Lease)
+        .where(Lease.status == LeaseStatus.paused)
+        .where(Lease.remaining_seconds > 0)
+        .order_by(Lease.ends_at.desc())
+    )
+    if console_id is not None:
+        query = query.where(Lease.console_id == console_id)
+    for lease in db.scalars(query).all():
+        if ignore_device_id and lease.device_id == ignore_device_id:
+            continue
+        if paused_hold_remaining(lease) > 0:
+            return lease
+    return None
 
 
 def refresh_console_reachability(db: Session, settings: Settings, console: ConsoleConfig) -> ConsoleConfig:
@@ -153,8 +196,14 @@ def refresh_all_console_reachability(db: Session, settings: Settings) -> list[Co
     return out
 
 
-def pick_available_console(db: Session, settings: Settings, *, refresh: bool = True) -> ConsoleConfig:
-    """Choose an enabled console that is online and not already leased."""
+def pick_available_console(
+    db: Session,
+    settings: Settings,
+    *,
+    refresh: bool = True,
+    ignore_device_id: str | None = None,
+) -> ConsoleConfig:
+    """Choose an enabled console that is online and not already leased (or held for a rejoin)."""
     get_or_create_console(db, settings)
     consoles = list_consoles(db)
     if refresh:
@@ -173,7 +222,7 @@ def pick_available_console(db: Session, settings: Settings, *, refresh: bool = T
         if not c.last_online:
             continue
         any_online = True
-        if console_busy_lease(db, c.id):
+        if console_busy_lease(db, c.id, ignore_device_id=ignore_device_id):
             continue
         online_free.append(c)
 
@@ -432,9 +481,10 @@ def blocking_lease(db: Session) -> Lease | None:
     """Legacy helper: any active/pending lease (status page 'busy' if nothing free).
 
     With multiple consoles, prefer ``pick_available_console``; this still returns
-    the newest blocker when *no* console is free.
+    the newest blocker when *no* console is free. A paused lease still inside its
+    rejoin hold counts as a blocker too.
     """
-    return active_lease(db) or pending_lease(db)
+    return active_lease(db) or pending_lease(db) or _held_paused_lease(db)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -485,7 +535,8 @@ async def request_session(
     mine_paused = paused_lease_for_device(db, device.id)
     if mine_paused:
         try:
-            console = pick_available_console(db, settings, refresh=True)
+            # Our own rejoin hold must not block our own reconnect.
+            console = pick_available_console(db, settings, refresh=True, ignore_device_id=device.id)
         except NoConsoleAvailableError:
             blocker = blocking_lease(db)
             if blocker:

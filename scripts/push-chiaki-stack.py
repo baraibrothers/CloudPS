@@ -293,7 +293,13 @@ if [ "$STACK" = "$DATA" ] || [ "$STACK" = "/var/lib/cloudps" ]; then
   exit 1
 fi
 tar -xzf {remote_tar} -C /tmp
-rsync -a --delete --exclude '.env' --exclude 'client-files/cloudps-share.zip' --exclude 'client-files/chiaki-ng-share.zip' /tmp/chiaki-stack/ "$STACK/"
+# Preserve share zips on Chromebox (release script owns versioned archives; this push
+# does not upload .zip trees). Never wipe cloudps-share.zip or cloudps-share-X.Y.Z.zip.
+rsync -a --delete --exclude '.env' \
+  --exclude 'client-files/cloudps-share.zip' \
+  --exclude 'client-files/chiaki-ng-share.zip' \
+  --exclude 'client-files/cloudps-share-*.zip' \
+  /tmp/chiaki-stack/ "$STACK/"
 mkdir -p "$STACK/session-server" "$STACK/client-files"
 rsync -a --delete --exclude '.env' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'wheels' \
   /tmp/session-server/ "$STACK/session-server/"

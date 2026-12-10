@@ -95,8 +95,9 @@ if /I "%CLOUDPS_RELEASE%"=="1" (
 
 echo Are you doing testing?
 echo   Y = Testing  — local build only ^(no Chromebox upload, no release JSON^)
-echo   N = Release  — Chromebox SSH check FIRST, then version bump + upload + GitHub JSON
-echo   ^(Release aborts with no version change if Chromebox is unreachable^)
+echo   N = Release  — asks Chromebox SSH password + proves login FIRST,
+echo                  then version bump + upload + GitHub JSON
+echo   ^(Release aborts with no version change if SSH password/login fails^)
 echo.
 set /p "TEST_ANS=Testing (Y/N)? "
 if /I "%TEST_ANS%"=="Y" set "MODE_ARG=-Testing"

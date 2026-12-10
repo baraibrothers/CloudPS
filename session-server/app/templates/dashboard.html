@@ -3,363 +3,927 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <meta http-equiv="refresh" content="15"/>
   <link rel="icon" href="/static/favicon.png" type="image/png"/>
   <link rel="apple-touch-icon" href="/static/favicon.png"/>
-  <title>CloudPS Dashboard</title>
+  <title>CloudPS Admin Console</title>
+  <noscript><meta http-equiv="refresh" content="15"/></noscript>
   <style>
-    :root { color-scheme: dark; --bg:#000; --card:#111; --text:#fff; --muted:#9bb0c7; --accent:#e10600; --ok:#3ecf8e; --danger:#e85d5d; --line:#2a2a2a; }
-    body { margin:0; font-family:Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--text); }
-    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; border-bottom:1px solid var(--line); gap:1rem; }
-    header .brand { display:flex; align-items:center; gap:.85rem; }
-    header .brand img { height:42px; width:auto; display:block; }
-    main { padding:1.25rem; display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
-    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem 1.1rem; }
-    h1,h2 { margin:0 0 .75rem; font-size:1.1rem; }
-    .muted { color:var(--muted); font-size:.9rem; }
-    .pill { display:inline-block; padding:.2rem .55rem; border-radius:999px; background:#1c1c1c; font-size:.8rem; }
-    .pill.ok { background:#163528; color:var(--ok); }
-    .pill.busy { background:#3a1d1d; color:#ffb4b4; }
-    label { display:block; font-size:.8rem; color:var(--muted); margin:.55rem 0 .2rem; }
-    input,select { width:100%; box-sizing:border-box; padding:.55rem .65rem; border-radius:8px; border:1px solid var(--line); background:#0a0a0a; color:var(--text); }
-    button,.btn { margin-top:.6rem; margin-right:.4rem; padding:.45rem .8rem; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
-    button.danger { background:var(--danger); color:#fff; }
+    :root {
+      color-scheme: dark;
+      --bg:#07080b; --surface:#0e1015; --surface-2:#141720; --surface-3:#1a1e29;
+      --line:#232734; --line-2:#2f3545;
+      --text:#eef1f6; --muted:#8a94a7; --faint:#5d667a;
+      --accent:#e10600; --accent-2:#ff3b30; --accent-soft:rgba(225,6,0,.14);
+      --ok:#34d399; --ok-soft:rgba(52,211,153,.14);
+      --warn:#fbbf24; --warn-soft:rgba(251,191,36,.14);
+      --danger:#f87171; --danger-soft:rgba(248,113,113,.14);
+      --info:#60a5fa; --info-soft:rgba(96,165,250,.14);
+      --radius:12px; --radius-sm:8px;
+      --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+      --sidebar:248px;
+    }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; }
+    body { margin:0; font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif; font-size:14px; line-height:1.45; background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; }
+    a { color:inherit; text-decoration:none; }
+    code { font-family:var(--mono); font-size:.85em; background:var(--surface-3); padding:.1rem .35rem; border-radius:5px; }
+    h1,h2,h3,h4,p { margin:0; }
+    :focus-visible { outline:2px solid var(--info); outline-offset:2px; }
+
+    /* ---------- shell ---------- */
+    .app { display:grid; grid-template-columns:var(--sidebar) minmax(0,1fr); min-height:100vh; }
+    .sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; background:var(--surface); border-right:1px solid var(--line); padding:1.1rem .85rem; gap:1rem; }
+    .brand { display:flex; align-items:center; gap:.7rem; padding:.25rem .5rem .75rem; border-bottom:1px solid var(--line); }
+    .brand img { height:34px; width:auto; display:block; }
+    .brand .name { font-weight:700; letter-spacing:.2px; }
+    .brand .sub { font-size:.72rem; color:var(--muted); }
+    .nav { display:flex; flex-direction:column; gap:.2rem; overflow:auto; flex:1; }
+    .nav-label { font-size:.68rem; letter-spacing:.1em; text-transform:uppercase; color:var(--faint); padding:.7rem .65rem .25rem; }
+    .nav a { display:flex; align-items:center; gap:.7rem; padding:.55rem .65rem; border-radius:var(--radius-sm); color:var(--muted); font-weight:500; border:1px solid transparent; }
+    .nav a svg { width:18px; height:18px; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+    .nav a:hover { background:var(--surface-2); color:var(--text); }
+    .nav a.active { background:var(--accent-soft); color:#fff; border-color:rgba(225,6,0,.35); }
+    .nav a .badge { margin-left:auto; }
+    .badge { min-width:1.35rem; text-align:center; padding:.05rem .45rem; border-radius:999px; font-size:.72rem; font-weight:700; background:var(--surface-3); color:var(--muted); font-variant-numeric:tabular-nums; }
+    .badge.hot { background:var(--accent); color:#fff; }
+    .sidebar-foot { border-top:1px solid var(--line); padding-top:.85rem; display:grid; gap:.6rem; }
+    .main { min-width:0; display:flex; flex-direction:column; }
+    .topbar { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:1rem; padding:.8rem 1.5rem; background:rgba(7,8,11,.88); backdrop-filter:blur(10px); border-bottom:1px solid var(--line); }
+    .topbar h1 { font-size:1.15rem; font-weight:700; }
+    .topbar .crumb { color:var(--muted); font-size:.8rem; }
+    .topbar .spacer { flex:1; }
+    .live { display:inline-flex; align-items:center; gap:.5rem; padding:.3rem .65rem; border-radius:999px; background:var(--surface-2); border:1px solid var(--line); font-size:.78rem; color:var(--muted); }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); box-shadow:0 0 0 0 rgba(52,211,153,.6); animation:pulse 2s infinite; }
+    .live[data-state="offline"] .dot { background:var(--danger); animation:none; }
+    .live[data-state="syncing"] .dot { background:var(--warn); }
+    @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(52,211,153,.55)} 70%{box-shadow:0 0 0 7px rgba(52,211,153,0)} 100%{box-shadow:0 0 0 0 rgba(52,211,153,0)} }
+    .content { padding:1.5rem; max-width:1500px; width:100%; }
+    .view { display:none; }
+    .view.active { display:block; animation:fade .18s ease; }
+    @keyframes fade { from{opacity:0; transform:translateY(4px)} to{opacity:1; transform:none} }
+    .page-head { margin-bottom:1.1rem; }
+    .page-head h2 { font-size:1.25rem; }
+    .page-head p { color:var(--muted); margin-top:.2rem; max-width:70ch; }
+
+    /* ---------- primitives ---------- */
+    .grid { display:grid; gap:1rem; }
+    .g2 { grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); }
+    .g3 { grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); }
+    .split { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); }
+    .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); }
+    .card-head { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.9rem 1.1rem; border-bottom:1px solid var(--line); }
+    .card-head h3 { font-size:.95rem; font-weight:650; }
+    .card-body { padding:1.1rem; }
+    .muted { color:var(--muted); }
+    .hint { color:var(--faint); font-size:.78rem; margin-top:.25rem; }
+    .mono { font-family:var(--mono); font-size:.82rem; }
+    .stack { display:grid; gap:.75rem; }
+    .row { display:flex; gap:.5rem; align-items:flex-end; flex-wrap:wrap; }
+    .row form { display:flex; gap:.5rem; align-items:flex-end; flex-wrap:wrap; margin:0; }
+    .inline { display:inline-flex; margin:0; }
+    .spread { display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; }
+
+    .pill { display:inline-flex; align-items:center; gap:.35rem; padding:.18rem .6rem; border-radius:999px; font-size:.72rem; font-weight:700; letter-spacing:.03em; background:var(--surface-3); color:var(--muted); white-space:nowrap; }
+    .pill::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+    .pill.ok { background:var(--ok-soft); color:var(--ok); }
+    .pill.busy { background:var(--danger-soft); color:var(--danger); }
+    .pill.warn { background:var(--warn-soft); color:var(--warn); }
+    .pill.info { background:var(--info-soft); color:var(--info); }
+
+    .btn, button { font:inherit; font-weight:600; font-size:.84rem; display:inline-flex; align-items:center; justify-content:center; gap:.4rem; padding:.5rem .9rem; border-radius:var(--radius-sm); border:1px solid transparent; background:var(--accent); color:#fff; cursor:pointer; transition:background .12s, border-color .12s, transform .05s; white-space:nowrap; }
+    button:hover, .btn:hover { background:var(--accent-2); }
+    button:active, .btn:active { transform:translateY(1px); }
+    .btn-secondary { background:var(--surface-3); border-color:var(--line-2); color:var(--text); }
+    .btn-secondary:hover { background:#222736; }
+    .btn-ghost { background:transparent; border-color:var(--line-2); color:var(--muted); }
+    .btn-ghost:hover { background:var(--surface-2); color:var(--text); }
+    button.danger, .btn-danger { background:transparent; border-color:rgba(248,113,113,.45); color:var(--danger); }
+    button.danger:hover, .btn-danger:hover { background:var(--danger-soft); }
+    .btn-sm { padding:.35rem .65rem; font-size:.78rem; }
+    .btn-block { width:100%; }
+
+    label { display:block; font-size:.75rem; font-weight:600; color:var(--muted); margin:0 0 .3rem; letter-spacing:.02em; }
+    input, select, textarea { width:100%; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line-2); border-radius:var(--radius-sm); padding:.5rem .65rem; transition:border-color .12s, box-shadow .12s; }
+    input:focus, select:focus { outline:none; border-color:var(--info); box-shadow:0 0 0 3px var(--info-soft); }
+    input::placeholder { color:var(--faint); }
+    .field { min-width:0; }
+    .field.sm { width:7.5rem; }
+    .field.md { width:11rem; }
+    .form-grid { display:grid; gap:.9rem 1rem; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); }
+    .form-grid .full { grid-column:1 / -1; }
+    fieldset { border:0; margin:0; padding:0; }
+    .section-title { font-size:.7rem; letter-spacing:.1em; text-transform:uppercase; color:var(--faint); margin:1.2rem 0 .7rem; padding-top:1rem; border-top:1px solid var(--line); }
+    .section-title:first-child { margin-top:0; padding-top:0; border-top:0; }
+
+    .table-wrap { overflow:auto; }
     table { width:100%; border-collapse:collapse; font-size:.85rem; }
-    th,td { text-align:left; padding:.4rem .2rem; border-bottom:1px solid var(--line); }
-    .wide { grid-column:1 / -1; }
+    th { position:sticky; top:0; text-align:left; font-size:.7rem; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); font-weight:700; padding:.65rem 1rem; background:var(--surface); border-bottom:1px solid var(--line); white-space:nowrap; }
+    td { padding:.75rem 1rem; border-bottom:1px solid var(--line); vertical-align:middle; }
+    tbody tr:last-child td { border-bottom:0; }
+    tbody tr:hover td { background:rgba(255,255,255,.015); }
+    td.empty { text-align:center; color:var(--muted); padding:2rem 1rem; }
+
+    .empty-state { display:flex; flex-direction:column; align-items:center; text-align:center; gap:.4rem; padding:1.75rem 1rem; color:var(--muted); }
+    .empty-state .ico { width:38px; height:38px; border-radius:50%; background:var(--surface-3); display:grid; place-items:center; color:var(--faint); }
+    .empty-state .ico svg { width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+    .empty-state strong { color:var(--text); font-weight:600; }
+
+    /* ---------- KPIs ---------- */
+    .kpis { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); margin-bottom:1rem; }
+    .kpi { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:1rem 1.1rem; display:grid; gap:.3rem; position:relative; overflow:hidden; }
+    .kpi::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--line-2); }
+    .kpi.ok::before { background:var(--ok); } .kpi.hot::before { background:var(--accent); } .kpi.warn::before { background:var(--warn); } .kpi.info::before { background:var(--info); }
+    .kpi .k-label { font-size:.7rem; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); font-weight:700; }
+    .kpi .k-value { font-size:1.8rem; font-weight:750; line-height:1.1; font-variant-numeric:tabular-nums; }
+    .kpi .k-sub { font-size:.78rem; color:var(--muted); }
+
+    /* ---------- timers ---------- */
+    .timer { font-variant-numeric:tabular-nums; font-weight:700; }
+    .timer.t-warn { color:var(--warn); }
+    .timer.t-crit { color:var(--danger); }
+    .timer.paused { color:var(--muted); }
+    .hero { background:linear-gradient(135deg,rgba(225,6,0,.16),rgba(225,6,0,0) 55%),var(--surface); border:1px solid rgba(225,6,0,.28); border-radius:var(--radius); padding:1.25rem 1.35rem; display:grid; gap:.9rem; }
+    .hero .big { font-size:3rem; font-weight:800; letter-spacing:.02em; line-height:1; font-variant-numeric:tabular-nums; }
+    .hero.idle { background:var(--surface); border-color:var(--line); }
+    .meta { display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; color:var(--muted); font-size:.8rem; }
+    .meta b { color:var(--text); font-weight:600; min-width:0; }
+    .meta b.mono { word-break:break-all; font-weight:500; color:var(--muted); }
+
+    /* ---------- lease cards ---------- */
+    .lease-list { display:grid; gap:.85rem; }
+    .lease { background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius); padding:1rem 1.1rem; display:grid; gap:.8rem; }
+    .lease.active { border-color:rgba(225,6,0,.35); }
+    .lease-top { display:flex; justify-content:space-between; gap:1rem; align-items:flex-start; flex-wrap:wrap; }
+    .lease-title { font-weight:700; font-size:1rem; display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; }
+    .lease .clock { font-size:1.6rem; }
+    .actions { display:flex; flex-wrap:wrap; gap:.6rem; align-items:flex-end; padding-top:.8rem; border-top:1px dashed var(--line-2); }
+    .actions form { display:flex; gap:.5rem; align-items:flex-end; flex-wrap:wrap; margin:0; }
+    .actions .grow { flex:1; }
+    .danger-zone { border:1px solid rgba(248,113,113,.3); background:var(--danger-soft); border-radius:var(--radius); padding:1rem 1.1rem; display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
+    .danger-zone p { color:var(--muted); font-size:.82rem; margin-top:.15rem; }
+
+    .copy { cursor:pointer; }
+    .strip { display:grid; gap:.6rem; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); }
+    .strip .console { background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius); padding:.85rem 1rem; display:grid; gap:.35rem; }
+    .strip .console strong { font-size:.95rem; }
+
+    @media (max-width: 1100px) { .split { grid-template-columns:1fr; } }
+    @media (max-width: 900px) {
+      .app { grid-template-columns:minmax(0,1fr); }
+      .sidebar { position:static; height:auto; min-width:0; flex-direction:column; padding:.75rem; gap:.6rem; }
+      .nav { flex:none; min-width:0; flex-direction:row; overflow-x:auto; gap:.35rem; padding-bottom:.25rem; }
+      .nav-label { display:none; }
+      .nav a { white-space:nowrap; padding:.5rem .7rem; }
+      .sidebar-foot { display:none; }
+      .topbar { padding:.7rem 1rem; }
+      .content { padding:1rem; }
+      .hero .big { font-size:2.4rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } html { scroll-behavior:auto; } }
   </style>
 </head>
 <body>
-  <header>
+{# ---------- helpers ---------- #}
+{% macro when(dt) -%}
+{%- if dt -%}<time data-localtime datetime="{{ dt.isoformat() }}{% if not dt.tzinfo %}Z{% endif %}">{{ dt }}</time>{%- else -%}—{%- endif -%}
+{%- endmacro %}
+
+{% macro lease_title(p) -%}
+{% if p.device_label %}{{ p.device_label }}{% else %}{{ p.system_username }}{% endif %}
+{%- endmacro %}
+
+{% macro lease_ident(p) -%}
+ID {{ p.system_username }}{% if p.machine_id_short %} · fp {{ p.machine_id_short }}{% endif %}
+{%- endmacro %}
+
+{% macro console_line(p) -%}
+{% if p.console_nickname %}<strong>{{ p.console_nickname }}</strong> ({{ p.console_kind }} · {{ p.console_host }})
+{% if p.console_online is sameas true %}<span class="pill ok">online</span>{% elif p.console_online is sameas false %}<span class="pill busy">offline</span>{% endif %}
+{% else %}unassigned{% endif %}
+{%- endmacro %}
+
+{% macro pending_card(p, cons, orders, compact=false) %}
+<article class="lease">
+  <div class="lease-top">
+    <div class="stack" style="gap:.3rem">
+      <div class="lease-title">
+        {% if p.seconds_remaining and p.seconds_remaining > 0 %}<span class="pill warn">RESUME</span>{% else %}<span class="pill busy">WAITING</span>{% endif %}
+        {{ lease_title(p) }}
+      </div>
+      <div class="muted mono">{{ lease_ident(p) }}</div>
+      <div class="muted">Console: {{ console_line(p) }}</div>
+    </div>
+    {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+    <div style="text-align:right">
+      <div class="hint" style="margin:0">Banked time</div>
+      <div class="timer clock paused" data-timer data-run="0" data-fmt="words" data-seconds="{{ p.seconds_remaining }}">{{ p.seconds_remaining | hms }}</div>
+    </div>
+    {% endif %}
+  </div>
+  {% if not compact %}
+  <div class="meta"><span>Requested <b>{{ when(p.starts_at) }}</b></span><span>Lease <b class="mono">{{ p.lease_id }}</b></span></div>
+  {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+  <p class="hint" style="margin:0">Banked time left: <strong>{{ p.seconds_remaining | hms }}</strong> — Accept resumes this remaining allocation (fresh PIN; no stored PS5 keys).</p>
+  {% endif %}
+  {% endif %}
+  <div class="actions">
+    {% if p.seconds_remaining and p.seconds_remaining > 0 %}
+    <form method="post" action="/leases/{{ p.lease_id }}/approve">
+      <input type="hidden" name="minutes" value="{{ ((p.seconds_remaining + 59) // 60) }}"/>
+      <button type="submit">Accept &amp; resume banked time</button>
+    </form>
+    {% else %}
+    <form method="post" action="/leases/{{ p.lease_id }}/approve">
+      <div class="field sm"><label>Lease minutes</label>
+        <input name="minutes" type="number" min="1" max="1440" value="{{ cons.default_lease_minutes }}"/></div>
+      <div class="field md"><label>Prepaid order (optional)</label>
+        <select name="prepaid_order_id">
+          <option value="">— none —</option>
+          {% for o in orders %}
+            {% if o.console_kind == p.console_kind %}
+            <option value="{{ o.id }}">{{ o.redeem_code }} · {{ o.duration_minutes }}m · {{ o.external_order_id }}{% if o.customer_label %} · {{ o.customer_label }}{% endif %}</option>
+            {% endif %}
+          {% endfor %}
+        </select></div>
+      <button type="submit">Accept &amp; allocate time</button>
+    </form>
+    {% endif %}
+    <span class="grow"></span>
+    <form method="post" action="/leases/{{ p.lease_id }}/deny" onsubmit="return confirm('Deny this request? Banked time will be discarded.')">
+      <button class="danger" type="submit">Deny</button>
+    </form>
+  </div>
+</article>
+{% endmacro %}
+
+{% macro ico(name) -%}
+{%- if name == 'overview' -%}<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+{%- elif name == 'sessions' -%}<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+{%- elif name == 'prepaid' -%}<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg>
+{%- elif name == 'consoles' -%}<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="11" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+{%- elif name == 'tailscale' -%}<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="12" r="2"/><path d="M7.5 7.5l3 3M16.5 7.5l-3 3M7.5 16.5l3-3M16.5 16.5l-3-3"/></svg>
+{%- elif name == 'devices' -%}<svg viewBox="0 0 24 24"><rect x="3" y="4" width="14" height="10" rx="2"/><path d="M7 18h6M10 14v4"/><rect x="18" y="8" width="3" height="9" rx="1"/></svg>
+{%- elif name == 'audit' -%}<svg viewBox="0 0 24 24"><path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4M10 12h6M10 16h6"/></svg>
+{%- elif name == 'inbox' -%}<svg viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1 3h6l1-3h5"/></svg>
+{%- endif -%}
+{%- endmacro %}
+
+{% set n_pending = pending_leases | length %}
+{% set n_paused = paused_leases | length %}
+{% set n_orders = open_prepaid_orders | length %}
+{% set n_online = consoles | selectattr('online') | list | length %}
+{% set n_avail = consoles | selectattr('available') | list | length %}
+
+<div class="app" id="app-shell">
+  <aside class="sidebar">
     <div class="brand">
       <img src="/static/logo.png" alt="GameXVault"/>
       <div>
-        <strong>CloudPS</strong>
-        <div class="muted">Session control · auto-refresh 15s</div>
+        <div class="name">CloudPS</div>
+        <div class="sub">Admin console</div>
       </div>
     </div>
-    <form method="post" action="/logout"><button type="submit">Logout</button></form>
-  </header>
-  <main>
-    <section class="card wide">
-      <h2>Consoles</h2>
-      <p class="muted">Live reachability by host IP. A request can only reserve a console that is <strong>online</strong> and not already leased. Accept then sets minutes (service will not start if the console goes offline).</p>
-      <table>
-        <thead>
-          <tr><th>Name</th><th>Kind</th><th>Host</th><th>Status</th><th>Lease</th><th>Ping</th></tr>
-        </thead>
-        <tbody>
-        {% for c in consoles %}
-          <tr>
-            <td><strong>{{ c.nickname }}</strong></td>
-            <td>{{ c.kind }}</td>
-            <td>{{ c.host or '—' }}</td>
-            <td>
-              {% if not c.enabled %}<span class="pill">disabled</span>
-              {% elif c.available %}<span class="pill ok">AVAILABLE</span>
-              {% elif c.online %}<span class="pill busy">IN USE</span>
-              {% else %}<span class="pill busy">OFFLINE</span>{% endif %}
-            </td>
-            <td class="muted">
-              {% if c.lease_status %}{{ c.lease_status }}{% if c.holder_username %} · {{ c.holder_username }}{% endif %}
-              {% else %}—{% endif %}
-            </td>
-            <td class="muted">
-              {% if c.last_ping_rtt_ms is not none %}{{ c.last_ping_rtt_ms }} ms{% endif %}
-              {{ c.last_ping_method }}
-            </td>
-          </tr>
-        {% else %}
-          <tr><td colspan="6" class="muted">No consoles configured.</td></tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </section>
+    <nav class="nav" aria-label="Sections">
+      <div class="nav-label">Operate</div>
+      <a href="#overview" data-view="overview">{{ ico('overview') }}<span>Overview</span></a>
+      <a href="#sessions" data-view="sessions">{{ ico('sessions') }}<span>Sessions</span><span class="badge{% if n_pending %} hot{% endif %}" data-live="badge-sessions">{{ n_pending + n_paused }}</span></a>
+      <a href="#prepaid" data-view="prepaid">{{ ico('prepaid') }}<span>Prepaid orders</span><span class="badge" data-live="badge-prepaid">{{ n_orders }}</span></a>
+      <div class="nav-label">Configure</div>
+      <a href="#consoles" data-view="consoles">{{ ico('consoles') }}<span>Consoles</span></a>
+      <a href="#tailscale" data-view="tailscale">{{ ico('tailscale') }}<span>Tailscale</span></a>
+      <div class="nav-label">Records</div>
+      <a href="#devices" data-view="devices">{{ ico('devices') }}<span>Devices</span></a>
+      <a href="#audit" data-view="audit">{{ ico('audit') }}<span>Audit log</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn-ghost btn-block">Logout</button></form>
+    </div>
+  </aside>
 
-    <section class="card">
-      <h2>Pending requests</h2>
-      {% if pending_leases %}
-        {% for p in pending_leases %}
-          <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
-            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
-              <span class="pill busy">RESUME</span>
-            {% else %}
-              <span class="pill busy">WAITING</span>
-            {% endif %}
-            <p><strong>{% if p.device_label %}{{ p.device_label }}{% else %}{{ p.system_username }}{% endif %}</strong></p>
-            <p class="muted">
-              ID {{ p.system_username }}{% if p.machine_id_short %} · fp {{ p.machine_id_short }}{% endif %}
-            </p>
-            <p class="muted">
-              Console:
-              {% if p.console_nickname %}<strong>{{ p.console_nickname }}</strong> ({{ p.console_kind }} · {{ p.console_host }})
-              {% if p.console_online is sameas true %}<span class="pill ok">online</span>
-              {% elif p.console_online is sameas false %}<span class="pill busy">offline</span>{% endif %}
-              {% else %}unassigned{% endif %}
-            </p>
-            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
-              <p class="muted">Banked time left: <strong>{{ p.seconds_remaining | hms }}</strong> — Accept resumes this remaining allocation (fresh PIN; no stored PS5 keys).</p>
-            {% endif %}
-            <p class="muted">Requested {{ p.starts_at }} · lease {{ p.lease_id }}</p>
-            {% if p.seconds_remaining and p.seconds_remaining > 0 %}
-            <form method="post" action="/leases/{{ p.lease_id }}/approve">
-              <input type="hidden" name="minutes" value="{{ ((p.seconds_remaining + 59) // 60) }}"/>
-              <button type="submit">Accept &amp; resume banked time</button>
-            </form>
-            {% else %}
-            <form method="post" action="/leases/{{ p.lease_id }}/approve">
-              <label>Lease minutes</label>
-              <input name="minutes" type="number" min="1" max="1440" value="{{ console.default_lease_minutes }}"/>
-              <label>Prepaid order (optional)</label>
-              <select name="prepaid_order_id">
-                <option value="">— none —</option>
-                {% for o in open_prepaid_orders %}
-                  {% if o.console_kind == p.console_kind %}
-                  <option value="{{ o.id }}">{{ o.redeem_code }} · {{ o.duration_minutes }}m · {{ o.external_order_id }}{% if o.customer_label %} · {{ o.customer_label }}{% endif %}</option>
-                  {% endif %}
-                {% endfor %}
-              </select>
-              <button type="submit">Accept &amp; allocate time</button>
-            </form>
-            {% endif %}
-            <form method="post" action="/leases/{{ p.lease_id }}/deny" onsubmit="return confirm('Deny this request? Banked time will be discarded.')">
-              <button class="danger" type="submit">Deny</button>
-            </form>
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="crumb">CloudPS</div>
+        <h1 id="page-title">Overview</h1>
+      </div>
+      <span class="spacer"></span>
+      <span class="live" id="live" data-state="live"><span class="dot"></span><span id="live-text">Live</span><span class="muted" id="live-clock"></span></span>
+    </header>
+
+    <main class="content">
+
+      <!-- ================= OVERVIEW ================= -->
+      <section class="view" id="view-overview" data-title="Overview">
+        <div class="page-head">
+          <h2>Overview</h2>
+          <p>Live state of your consoles and sessions. Timers tick in real time and the page updates the moment a session starts, pauses, or ends.</p>
+        </div>
+
+        <div data-live="kpis">
+          <div class="kpis">
+            <div class="kpi {% if n_avail %}ok{% endif %}"><span class="k-label">Consoles</span><span class="k-value">{{ n_avail }}<span class="muted" style="font-size:1rem;font-weight:600"> / {{ consoles | length }}</span></span><span class="k-sub">{{ n_online }} online · {{ n_avail }} available</span></div>
+            <div class="kpi {% if lease %}hot{% endif %}"><span class="k-label">Active session</span><span class="k-value">{% if lease %}1{% else %}0{% endif %}</span><span class="k-sub">{% if lease %}{{ lease_title(lease) }}{% else %}Console free{% endif %}</span></div>
+            <div class="kpi {% if n_pending %}warn{% endif %}"><span class="k-label">Pending requests</span><span class="k-value">{{ n_pending }}</span><span class="k-sub">{% if n_pending %}Waiting for approval{% else %}Nothing waiting{% endif %}</span></div>
+            <div class="kpi info"><span class="k-label">Paused leases</span><span class="k-value">{{ n_paused }}</span><span class="k-sub">Banked time on disconnect</span></div>
+            <div class="kpi info"><span class="k-label">Open prepaid</span><span class="k-value">{{ n_orders }}</span><span class="k-sub">GameVault orders to redeem</span></div>
           </div>
-        {% endfor %}
-        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client. Resume Accept uses banked remaining time. Selecting a prepaid order uses that order’s minutes and marks it consumed.</p>
-      {% else %}
-        <span class="pill ok">NONE</span>
-        <p class="muted">No clients waiting for approval.</p>
-      {% endif %}
-    </section>
+        </div>
 
-    <section class="card">
-      <h2>Open prepaid orders</h2>
-      <p class="muted">GameVault prepaid time waiting to be redeemed on Accept.</p>
-      {% if open_prepaid_orders %}
-        <table>
-          <thead>
-            <tr><th>Redeem</th><th>External</th><th>Kind</th><th>Minutes</th><th>Customer</th></tr>
-          </thead>
-          <tbody>
-          {% for o in open_prepaid_orders %}
-            <tr>
-              <td><code>{{ o.redeem_code }}</code></td>
-              <td class="muted">{{ o.external_order_id }}</td>
-              <td>{{ o.console_kind }}</td>
-              <td>{{ o.duration_minutes }}</td>
-              <td class="muted">{{ o.customer_label or '—' }}</td>
-            </tr>
-          {% endfor %}
-          </tbody>
-        </table>
-      {% else %}
-        <span class="pill ok">NONE</span>
-        <p class="muted">No open prepaid orders.</p>
-      {% endif %}
-    </section>
-
-    <section class="card">
-      <h2>Active lease</h2>
-      {% if lease %}
-        <span class="pill busy">BUSY</span>
-        <p><strong>{% if lease.device_label %}{{ lease.device_label }}{% else %}{{ lease.system_username }}{% endif %}</strong></p>
-        <p class="muted">ID {{ lease.system_username }}{% if lease.machine_id_short %} · fp {{ lease.machine_id_short }}{% endif %}</p>
-        <p class="muted">Ends at {{ lease.ends_at }} · <strong>{{ lease.seconds_remaining | hms }}</strong> left</p>
-        <p class="muted">Lease {{ lease.lease_id }}</p>
-        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:inline">
-          <input type="hidden" name="extra_minutes" value="15"/>
-          <button type="submit">+15 min</button>
-        </form>
-        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:inline">
-          <input type="hidden" name="extra_minutes" value="30"/>
-          <button type="submit">+30 min</button>
-        </form>
-        <form method="post" action="/leases/{{ lease.lease_id }}/extend" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
-          <div>
-            <label>Add minutes</label>
-            <input name="extra_minutes" type="number" min="1" max="1440" value="10" style="width:7rem"/>
-          </div>
-          <button type="submit">Add time</button>
-        </form>
-        <form method="post" action="/leases/{{ lease.lease_id }}/set-remaining" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
-          <div>
-            <label>Set remaining (min)</label>
-            <input name="minutes" type="number" min="1" max="1440" value="60" style="width:7rem"/>
-          </div>
-          <button type="submit">Set time</button>
-        </form>
-        <form method="post" action="/leases/{{ lease.lease_id }}/revoke" style="display:inline" onsubmit="return confirm('Revoke this session?')">
-          <button class="danger" type="submit">Revoke</button>
-        </form>
-      {% else %}
-        <span class="pill ok">FREE</span>
-        <p class="muted">No active PS5 session.</p>
-      {% endif %}
-    </section>
-
-    <section class="card">
-      <h2>Paused leases</h2>
-      <p class="muted">Timer stopped on disconnect — remaining time is banked until the user reconnects (or you resume/revoke).</p>
-      {% if paused_leases %}
-        {% for p in paused_leases %}
-          <div style="margin-bottom:1rem;padding-bottom:.75rem;border-bottom:1px solid var(--line)">
-            <span class="pill">PAUSED</span>
-            <p><strong>{% if p.device_label %}{{ p.device_label }}{% else %}{{ p.system_username }}{% endif %}</strong></p>
-            <p class="muted">ID {{ p.system_username }}{% if p.machine_id_short %} · fp {{ p.machine_id_short }}{% endif %}</p>
-            <p class="muted"><strong>{{ p.seconds_remaining | hms }}</strong> banked · lease {{ p.lease_id }}</p>
-            <form method="post" action="/leases/{{ p.lease_id }}/extend" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
-              <div>
-                <label>Add minutes</label>
-                <input name="extra_minutes" type="number" min="1" max="1440" value="15" style="width:7rem"/>
+        <div class="grid split">
+          <div class="stack" style="gap:1rem">
+            <div data-live="ov-active">
+              {% if lease %}
+              <div class="hero">
+                <div class="spread">
+                  <div class="lease-title"><span class="pill busy">BUSY</span>{{ lease_title(lease) }}</div>
+                  <span class="muted mono">{{ lease_ident(lease) }}</span>
+                </div>
+                <div class="big timer" data-timer data-run="1" data-fmt="clock" data-seconds="{{ lease.seconds_remaining }}">{{ lease.seconds_remaining | hms }}</div>
+                <div class="meta"><span>Ends <b>{{ when(lease.ends_at) }}</b></span><span>Console <b>{{ lease.console_nickname or '—' }}</b></span><span>Lease <b class="mono">{{ lease.lease_id }}</b></span></div>
+                <div class="actions" style="border-top-color:rgba(225,6,0,.25)">
+                  <form method="post" action="/leases/{{ lease.lease_id }}/extend"><input type="hidden" name="extra_minutes" value="15"/><button type="submit" class="btn-secondary">+15 min</button></form>
+                  <form method="post" action="/leases/{{ lease.lease_id }}/extend"><input type="hidden" name="extra_minutes" value="30"/><button type="submit" class="btn-secondary">+30 min</button></form>
+                  <a class="btn btn-ghost" href="#sessions">All controls</a>
+                  <span class="grow"></span>
+                  <form method="post" action="/leases/{{ lease.lease_id }}/revoke" onsubmit="return confirm('Revoke this session?')"><button class="danger" type="submit">Revoke</button></form>
+                </div>
               </div>
-              <button type="submit">Add time</button>
-            </form>
-            <form method="post" action="/leases/{{ p.lease_id }}/set-remaining" style="display:flex;gap:.4rem;align-items:end;margin-top:.4rem;flex-wrap:wrap">
-              <div>
-                <label>Set remaining (min)</label>
-                <input name="minutes" type="number" min="1" max="1440" value="30" style="width:7rem"/>
+              {% else %}
+              <div class="hero idle">
+                <div class="spread"><div class="lease-title"><span class="pill ok">FREE</span>No active PS5 session</div></div>
+                <div class="big timer paused">--:--:--</div>
+                <div class="muted">The console is idle. A timer will appear here as soon as a session starts.</div>
               </div>
-              <button type="submit">Set time</button>
-            </form>
-            <form method="post" action="/leases/{{ p.lease_id }}/resume" style="display:inline">
-              <button type="submit">Resume now</button>
-            </form>
-            <form method="post" action="/leases/{{ p.lease_id }}/revoke" style="display:inline" onsubmit="return confirm('Discard banked time and revoke?')">
-              <button class="danger" type="submit">Revoke</button>
-            </form>
-          </div>
-        {% endfor %}
-      {% else %}
-        <span class="pill ok">NONE</span>
-        <p class="muted">No paused sessions with banked time.</p>
-      {% endif %}
-    </section>
-
-    <section class="card">
-      <h2>Primary console config</h2>
-      <p class="muted">
-        Labels match the CloudPS register screen. Auto-capture fills <strong>Host</strong>, <strong>PSN Account-ID</strong>, and <strong>Remote Play PIN</strong> on Accept (PS5).
-        Kind <code>ps4_pro</code> is supported for a future second console (API <code>POST /v1/admin/consoles</code>).
-      </p>
-      <form method="post" action="/console">
-        <label>Nickname</label>
-        <input name="nickname" value="{{ console.nickname }}"/>
-        <label>Kind</label>
-        <select name="kind">
-          <option value="ps5" {% if (console.kind or 'ps5') == 'ps5' %}selected{% endif %}>PS5</option>
-          <option value="ps4_pro" {% if console.kind == 'ps4_pro' %}selected{% endif %}>PS4 Pro</option>
-        </select>
-        <label>Enabled</label>
-        <select name="enabled">
-          <option value="1" {% if console.enabled is not defined or console.enabled %}selected{% endif %}>Yes</option>
-          <option value="0" {% if console.enabled is defined and not console.enabled %}selected{% endif %}>No</option>
-        </select>
-        <label>Host (same as CloudPS “Host”)</label>
-        <input name="host" value="{{ console.host }}" required/>
-        <label>PSN Account-ID (base64 — from auto-capture)</label>
-        <input name="account_id" value="{{ console.account_id or '' }}"
-               placeholder="{% if console.account_id %}{{ console.account_id }}{% else %}filled by capture on Accept{% endif %}"/>
-        <label>Remote Play PIN (same as CloudPS — from auto-capture)</label>
-        <input name="pin" value="{{ console.pin }}"
-               placeholder="{% if console.pin %}{% else %}filled by capture on Accept{% endif %}"/>
-        <label>Target (PS5=1000100)</label>
-        <input name="target" type="number" value="{{ console.target }}"/>
-        <hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"/>
-        <p class="muted">After CloudPS registers once, paste the saved pair here (required to stream):</p>
-        <label>Registered host key (rp_regist_key)</label>
-        <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/>
-        <label>Morning / rp_key (paired with regist key)</label>
-        <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/>
-        <label>Default lease minutes</label>
-        <input name="default_lease_minutes" type="number" min="1" value="{{ console.default_lease_minutes }}"/>
-        <button type="submit">Save console</button>
-      </form>
-    </section>
-
-    <section class="card">
-      <h2>Tailscale (for CloudPS clients)</h2>
-      <p class="muted">
-        Paste a Tailscale <strong>auth key</strong> (<code>tskey-auth-…</code>). On Accept, the server gives that key to CloudPS so it can join — no API token required.
-        Prefer a <strong>reusable + ephemeral + preauthorized</strong> key (optionally tagged). Status:
-        {% if ts.status == 'configured' %}<span class="pill ok">configured</span>
-        {% elif ts.status == 'mock' %}<span class="pill">mock</span>
-        {% else %}<span class="pill busy">missing</span>{% endif %}
-        · mode {{ ts.mode }} · source {{ ts.source }}
-      </p>
-      <form method="post" action="/tailscale">
-        <label>Auth key for CloudPS (tskey-auth-…) — required</label>
-        <input name="tailscale_auth_key" type="password" autocomplete="off"
-               placeholder="{% if ts.has_auth_key %}•••• saved — leave blank to keep{% else %}paste tskey-auth-… here{% endif %}"/>
-        <label>Mode</label>
-        <select name="tailscale_mock_mode">
-          <option value="inherit" {% if ts_mock_mode == 'inherit' %}selected{% endif %}>Inherit from .env</option>
-          <option value="real" {% if ts_mock_mode == 'real' %}selected{% endif %}>Real Tailscale (use auth key)</option>
-          <option value="mock" {% if ts_mock_mode == 'mock' %}selected{% endif %}>Mock (dev / no join)</option>
-        </select>
-        <input type="hidden" name="tailscale_api_key" value=""/>
-        <input type="hidden" name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}"/>
-        <input type="hidden" name="tailscale_tag" value="{{ ts.tailscale_tag }}"/>
-        {% if ts.status == 'missing' %}
-        <p class="muted" style="color:#ffb4b4">Save a <code>tskey-auth-…</code> key and set Mode=Real. CloudPS will not join until then.</p>
-        {% endif %}
-        <label>Public base URL (CloudPS --session-server)</label>
-        <input name="public_base_url" value="{{ ts.public_base_url }}"
-               placeholder="https://cloudps5.knightflix.in"/>
-        <button type="submit">Save Tailscale</button>
-      </form>
-    </section>
-
-    <section class="card wide">
-      <h2>Devices</h2>
-      <p class="muted">PC name (hostname) is the primary label. Tailscale host stays <code>cloudps-xxxxxx</code>. Fingerprint is a hashed MAC/GUID so the same PC rebinds across launches.</p>
-      <form method="post" action="/purge-session-data"
-            onsubmit="return confirm('Delete ALL devices, leases, and audit log? Console + Tailscale settings are kept.')">
-        <button class="danger" type="submit">Delete all devices / leases / audit</button>
-      </form>
-      <table>
-        <thead><tr><th>PC name</th><th>Tailscale ID</th><th>Fingerprint</th><th>Status</th><th></th></tr></thead>
-        <tbody>
-        {% for d in devices %}
-          <tr>
-            <td><strong>{{ d.label or '—' }}</strong></td>
-            <td>{{ d.system_username }}</td>
-            <td class="muted">{% if d.machine_id %}{{ d.machine_id[:12] }}{% else %}—{% endif %}</td>
-            <td>{% if d.revoked %}<span class="pill busy">revoked</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
-            <td>
-              {% if not d.revoked %}
-              <form method="post" action="/devices/{{ d.id }}/revoke" onsubmit="return confirm('Revoke device {{ d.system_username }}?')">
-                <button class="danger" type="submit">Revoke</button>
-              </form>
               {% endif %}
-            </td>
-          </tr>
-        {% else %}
-          <tr><td colspan="5" class="muted">No devices registered yet.</td></tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </section>
+            </div>
 
-    <section class="card wide">
-      <h2>Audit log</h2>
-      <table>
-        <thead><tr><th>When</th><th>Action</th><th>Actor</th><th>Detail</th></tr></thead>
-        <tbody>
-        {% for a in audits %}
-          <tr>
-            <td>{{ a.created_at }}</td>
-            <td>{{ a.action }}</td>
-            <td>{{ a.actor }}</td>
-            <td>{{ a.detail }}</td>
-          </tr>
-        {% else %}
-          <tr><td colspan="4" class="muted">No events yet.</td></tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </section>
-  </main>
+            <div class="card">
+              <div class="card-head"><h3>Needs attention</h3><a class="btn btn-ghost btn-sm" href="#sessions">Open sessions</a></div>
+              <div class="card-body" data-live="ov-pending">
+                {% if pending_leases %}
+                  <div class="lease-list">
+                  {% for p in pending_leases %}{{ pending_card(p, console, open_prepaid_orders, true) }}{% endfor %}
+                  </div>
+                {% else %}
+                  <div class="empty-state"><span class="ico">{{ ico('inbox') }}</span><strong>All clear</strong><span>No clients waiting for approval.</span></div>
+                {% endif %}
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Consoles</h3><a class="btn btn-ghost btn-sm" href="#consoles">Manage</a></div>
+            <div class="card-body" data-live="ov-consoles">
+              <div class="strip" style="grid-template-columns:1fr">
+              {% for c in consoles %}
+                <div class="console">
+                  <div class="spread"><strong>{{ c.nickname }}</strong>
+                    {% if not c.enabled %}<span class="pill">DISABLED</span>
+                    {% elif c.available %}<span class="pill ok">AVAILABLE</span>
+                    {% elif c.online %}<span class="pill busy">IN USE</span>
+                    {% else %}<span class="pill busy">OFFLINE</span>{% endif %}
+                  </div>
+                  <div class="muted mono">{{ c.kind }} · {{ c.host or '—' }}</div>
+                  <div class="hint" style="margin:0">{% if c.lease_status %}{{ c.lease_status }}{% if c.holder_username %} · {{ c.holder_username }}{% endif %}{% else %}No lease{% endif %}{% if c.last_ping_rtt_ms is not none %} · {{ c.last_ping_rtt_ms }} ms {{ c.last_ping_method }}{% endif %}</div>
+                </div>
+              {% else %}
+                <div class="empty-state"><strong>No consoles configured</strong></div>
+              {% endfor %}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= SESSIONS ================= -->
+      <section class="view" id="view-sessions" data-title="Sessions">
+        <div class="page-head">
+          <h2>Sessions</h2>
+          <p>Approve requests, adjust time on live sessions, and manage paused leases with banked time.</p>
+        </div>
+        <div class="grid g3">
+          <div class="card">
+            <div class="card-head"><h3>Pending requests</h3><span class="badge{% if n_pending %} hot{% endif %}" data-live="badge-pending">{{ n_pending }}</span></div>
+            <div class="card-body" data-live="s-pending">
+              {% if pending_leases %}
+                <div class="lease-list">{% for p in pending_leases %}{{ pending_card(p, console, open_prepaid_orders) }}{% endfor %}</div>
+                <p class="hint" style="margin-top:.8rem">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client. Resume Accept uses banked remaining time. Selecting a prepaid order uses that order’s minutes and marks it consumed.</p>
+              {% else %}
+                <div class="empty-state"><span class="ico">{{ ico('inbox') }}</span><strong>NONE</strong><span>No clients waiting for approval.</span></div>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Active lease</h3></div>
+            <div class="card-body" data-live="s-active">
+              {% if lease %}
+              <article class="lease active">
+                <div class="lease-top">
+                  <div class="stack" style="gap:.3rem">
+                    <div class="lease-title"><span class="pill busy">BUSY</span>{{ lease_title(lease) }}</div>
+                    <div class="muted mono">{{ lease_ident(lease) }}</div>
+                  </div>
+                  <div style="text-align:right">
+                    <div class="hint" style="margin:0">Time left</div>
+                    <div class="timer clock" data-timer data-run="1" data-fmt="clock" data-seconds="{{ lease.seconds_remaining }}">{{ lease.seconds_remaining | hms }}</div>
+                  </div>
+                </div>
+                <div class="meta"><span>Ends at <b>{{ when(lease.ends_at) }}</b></span><span>Lease <b class="mono">{{ lease.lease_id }}</b></span></div>
+                <div class="actions">
+                  <form method="post" action="/leases/{{ lease.lease_id }}/extend"><input type="hidden" name="extra_minutes" value="15"/><button type="submit" class="btn-secondary">+15 min</button></form>
+                  <form method="post" action="/leases/{{ lease.lease_id }}/extend"><input type="hidden" name="extra_minutes" value="30"/><button type="submit" class="btn-secondary">+30 min</button></form>
+                </div>
+                <div class="actions" style="border-top:0;padding-top:0">
+                  <form method="post" action="/leases/{{ lease.lease_id }}/extend">
+                    <div class="field sm"><label>Add minutes</label><input name="extra_minutes" type="number" min="1" max="1440" value="10"/></div>
+                    <button type="submit" class="btn-secondary">Add time</button>
+                  </form>
+                  <form method="post" action="/leases/{{ lease.lease_id }}/set-remaining">
+                    <div class="field sm"><label>Set remaining (min)</label><input name="minutes" type="number" min="1" max="1440" value="60"/></div>
+                    <button type="submit" class="btn-secondary">Set time</button>
+                  </form>
+                </div>
+                <div class="actions">
+                  <span class="grow"></span>
+                  <form method="post" action="/leases/{{ lease.lease_id }}/revoke" onsubmit="return confirm('Revoke this session?')"><button class="danger" type="submit">Revoke</button></form>
+                </div>
+              </article>
+              {% else %}
+                <div class="empty-state"><span class="ico">{{ ico('sessions') }}</span><strong>FREE</strong><span>No active PS5 session.</span></div>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Paused leases</h3><span class="badge" data-live="badge-paused">{{ n_paused }}</span></div>
+            <div class="card-body" data-live="s-paused">
+              <p class="hint" style="margin:0 0 .8rem">Timer stopped on disconnect — remaining time is banked until the user reconnects (or you resume/revoke).</p>
+              {% if paused_leases %}
+              <div class="lease-list">
+              {% for p in paused_leases %}
+                <article class="lease">
+                  <div class="lease-top">
+                    <div class="stack" style="gap:.3rem">
+                      <div class="lease-title"><span class="pill">PAUSED</span>{{ lease_title(p) }}</div>
+                      <div class="muted mono">{{ lease_ident(p) }}</div>
+                    </div>
+                    <div style="text-align:right">
+                      <div class="hint" style="margin:0">Banked</div>
+                      <div class="timer clock paused" data-timer data-run="0" data-fmt="words" data-seconds="{{ p.seconds_remaining }}">{{ p.seconds_remaining | hms }}</div>
+                    </div>
+                  </div>
+                  <div class="meta"><span>Lease <b class="mono">{{ p.lease_id }}</b></span></div>
+                  <div class="actions">
+                    <form method="post" action="/leases/{{ p.lease_id }}/extend">
+                      <div class="field sm"><label>Add minutes</label><input name="extra_minutes" type="number" min="1" max="1440" value="15"/></div>
+                      <button type="submit" class="btn-secondary">Add time</button>
+                    </form>
+                    <form method="post" action="/leases/{{ p.lease_id }}/set-remaining">
+                      <div class="field sm"><label>Set remaining (min)</label><input name="minutes" type="number" min="1" max="1440" value="30"/></div>
+                      <button type="submit" class="btn-secondary">Set time</button>
+                    </form>
+                  </div>
+                  <div class="actions" style="border-top:0;padding-top:0">
+                    <form method="post" action="/leases/{{ p.lease_id }}/resume"><button type="submit">Resume now</button></form>
+                    <span class="grow"></span>
+                    <form method="post" action="/leases/{{ p.lease_id }}/revoke" onsubmit="return confirm('Discard banked time and revoke?')"><button class="danger" type="submit">Revoke</button></form>
+                  </div>
+                </article>
+              {% endfor %}
+              </div>
+              {% else %}
+                <div class="empty-state"><span class="ico">{{ ico('inbox') }}</span><strong>NONE</strong><span>No paused sessions with banked time.</span></div>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PREPAID ================= -->
+      <section class="view" id="view-prepaid" data-title="Prepaid orders">
+        <div class="page-head">
+          <h2>Open prepaid orders</h2>
+          <p>GameVault prepaid time waiting to be redeemed on Accept. Pick the order from the Accept form on a pending request.</p>
+        </div>
+        <div class="card">
+          <div class="table-wrap" data-live="prepaid-body">
+            <table>
+              <thead><tr><th>Redeem</th><th>External</th><th>Kind</th><th>Minutes</th><th>Customer</th></tr></thead>
+              <tbody>
+              {% for o in open_prepaid_orders %}
+                <tr>
+                  <td><code class="copy" data-copy="{{ o.redeem_code }}" title="Click to copy">{{ o.redeem_code }}</code></td>
+                  <td class="muted mono">{{ o.external_order_id }}</td>
+                  <td>{{ o.console_kind }}</td>
+                  <td><strong>{{ o.duration_minutes }}</strong> min</td>
+                  <td class="muted">{{ o.customer_label or '—' }}</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="5" class="empty"><span class="pill ok">NONE</span><div style="margin-top:.5rem">No open prepaid orders.</div></td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= CONSOLES ================= -->
+      <section class="view" id="view-consoles" data-title="Consoles">
+        <div class="page-head">
+          <h2>Consoles</h2>
+          <p>Live reachability by host IP. A request can only reserve a console that is <strong>online</strong> and not already leased. Accept then sets minutes (service will not start if the console goes offline).</p>
+        </div>
+        <div class="card" style="margin-bottom:1rem">
+          <div class="table-wrap" data-live="consoles-table">
+            <table>
+              <thead><tr><th>Name</th><th>Kind</th><th>Host</th><th>Status</th><th>Lease</th><th>Ping</th></tr></thead>
+              <tbody>
+              {% for c in consoles %}
+                <tr>
+                  <td><strong>{{ c.nickname }}</strong></td>
+                  <td>{{ c.kind }}</td>
+                  <td class="mono">{{ c.host or '—' }}</td>
+                  <td>
+                    {% if not c.enabled %}<span class="pill">disabled</span>
+                    {% elif c.available %}<span class="pill ok">AVAILABLE</span>
+                    {% elif c.online %}<span class="pill busy">IN USE</span>
+                    {% else %}<span class="pill busy">OFFLINE</span>{% endif %}
+                  </td>
+                  <td class="muted">{% if c.lease_status %}{{ c.lease_status }}{% if c.holder_username %} · {{ c.holder_username }}{% endif %}{% else %}—{% endif %}</td>
+                  <td class="muted mono">{% if c.last_ping_rtt_ms is not none %}{{ c.last_ping_rtt_ms }} ms{% endif %} {{ c.last_ping_method }}</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="6" class="empty">No consoles configured.</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Primary console config</h3></div>
+          <div class="card-body">
+            <p class="muted" style="margin-bottom:1rem;max-width:80ch">
+              Labels match the CloudPS register screen. Auto-capture fills <strong>Host</strong>, <strong>PSN Account-ID</strong>, and <strong>Remote Play PIN</strong> on Accept (PS5).
+              Kind <code>ps4_pro</code> is supported for a future second console (API <code>POST /v1/admin/consoles</code>).
+            </p>
+            <form method="post" action="/console">
+              <div class="section-title">Identity</div>
+              <div class="form-grid">
+                <div class="field"><label>Nickname</label><input name="nickname" value="{{ console.nickname }}"/></div>
+                <div class="field"><label>Kind</label>
+                  <select name="kind">
+                    <option value="ps5" {% if (console.kind or 'ps5') == 'ps5' %}selected{% endif %}>PS5</option>
+                    <option value="ps4_pro" {% if console.kind == 'ps4_pro' %}selected{% endif %}>PS4 Pro</option>
+                  </select></div>
+                <div class="field"><label>Enabled</label>
+                  <select name="enabled">
+                    <option value="1" {% if console.enabled is not defined or console.enabled %}selected{% endif %}>Yes</option>
+                    <option value="0" {% if console.enabled is defined and not console.enabled %}selected{% endif %}>No</option>
+                  </select></div>
+              </div>
+
+              <div class="section-title">Connection</div>
+              <div class="form-grid">
+                <div class="field"><label>Host (same as CloudPS “Host”)</label><input name="host" value="{{ console.host }}" required/></div>
+                <div class="field"><label>Target (PS5=1000100)</label><input name="target" type="number" value="{{ console.target }}"/></div>
+                <div class="field"><label>PSN Account-ID (base64 — from auto-capture)</label>
+                  <input name="account_id" value="{{ console.account_id or '' }}" placeholder="{% if console.account_id %}{{ console.account_id }}{% else %}filled by capture on Accept{% endif %}"/></div>
+                <div class="field"><label>Remote Play PIN (same as CloudPS — from auto-capture)</label>
+                  <input name="pin" value="{{ console.pin }}" placeholder="{% if console.pin %}{% else %}filled by capture on Accept{% endif %}"/></div>
+              </div>
+
+              <div class="section-title">Registered credentials</div>
+              <p class="hint" style="margin:-.3rem 0 .8rem">After CloudPS registers once, paste the saved pair here (required to stream):</p>
+              <div class="form-grid">
+                <div class="field"><label>Registered host key (rp_regist_key)</label>
+                  <input name="rp_regist_key" placeholder="{% if console.rp_regist_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/></div>
+                <div class="field"><label>Morning / rp_key (paired with regist key)</label>
+                  <input name="rp_key" placeholder="{% if console.rp_key %}•••• saved{% else %}required — from CloudPS.conf after register{% endif %}"/></div>
+              </div>
+
+              <div class="section-title">Defaults</div>
+              <div class="form-grid">
+                <div class="field"><label>Default lease minutes</label><input name="default_lease_minutes" type="number" min="1" value="{{ console.default_lease_minutes }}"/></div>
+              </div>
+
+              <div style="margin-top:1.25rem"><button type="submit">Save console</button></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAILSCALE ================= -->
+      <section class="view" id="view-tailscale" data-title="Tailscale">
+        <div class="page-head">
+          <h2>Tailscale (for CloudPS clients)</h2>
+          <p>
+            Paste a Tailscale <strong>auth key</strong> (<code>tskey-auth-…</code>). On Accept, the server gives that key to CloudPS so it can join — no API token required.
+            Prefer a <strong>reusable + ephemeral + preauthorized</strong> key (optionally tagged).
+          </p>
+        </div>
+        <div class="card" style="max-width:820px">
+          <div class="card-head">
+            <h3>Connection</h3>
+            <span>
+              {% if ts.status == 'configured' %}<span class="pill ok">configured</span>
+              {% elif ts.status == 'mock' %}<span class="pill">mock</span>
+              {% else %}<span class="pill busy">missing</span>{% endif %}
+              <span class="muted" style="margin-left:.5rem">mode {{ ts.mode }} · source {{ ts.source }}</span>
+            </span>
+          </div>
+          <div class="card-body">
+            <form method="post" action="/tailscale">
+              <div class="form-grid">
+                <div class="field full"><label>Auth key for CloudPS (tskey-auth-…) — required</label>
+                  <input name="tailscale_auth_key" type="password" autocomplete="off"
+                         placeholder="{% if ts.has_auth_key %}•••• saved — leave blank to keep{% else %}paste tskey-auth-… here{% endif %}"/></div>
+                <div class="field"><label>Mode</label>
+                  <select name="tailscale_mock_mode">
+                    <option value="inherit" {% if ts_mock_mode == 'inherit' %}selected{% endif %}>Inherit from .env</option>
+                    <option value="real" {% if ts_mock_mode == 'real' %}selected{% endif %}>Real Tailscale (use auth key)</option>
+                    <option value="mock" {% if ts_mock_mode == 'mock' %}selected{% endif %}>Mock (dev / no join)</option>
+                  </select></div>
+                <div class="field"><label>Public base URL (CloudPS --session-server)</label>
+                  <input name="public_base_url" value="{{ ts.public_base_url }}" placeholder="https://cloudps5.knightflix.in"/></div>
+              </div>
+              <input type="hidden" name="tailscale_api_key" value=""/>
+              <input type="hidden" name="tailscale_tailnet" value="{{ ts.tailscale_tailnet }}"/>
+              <input type="hidden" name="tailscale_tag" value="{{ ts.tailscale_tag }}"/>
+              {% if ts.status == 'missing' %}
+              <p class="hint" style="color:var(--danger);margin-top:.8rem">Save a <code>tskey-auth-…</code> key and set Mode=Real. CloudPS will not join until then.</p>
+              {% endif %}
+              <div style="margin-top:1.25rem"><button type="submit">Save Tailscale</button></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= DEVICES ================= -->
+      <section class="view" id="view-devices" data-title="Devices">
+        <div class="page-head">
+          <h2>Devices</h2>
+          <p>PC name (hostname) is the primary label. Tailscale host stays <code>cloudps-xxxxxx</code>. Fingerprint is a hashed MAC/GUID so the same PC rebinds across launches.</p>
+        </div>
+        <div class="card" style="margin-bottom:1rem">
+          <div class="table-wrap" data-live="devices-body">
+            <table>
+              <thead><tr><th>PC name</th><th>Tailscale ID</th><th>Fingerprint</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+              {% for d in devices %}
+                <tr>
+                  <td><strong>{{ d.label or '—' }}</strong></td>
+                  <td class="mono">{{ d.system_username }}</td>
+                  <td class="muted mono">{% if d.machine_id %}{{ d.machine_id[:12] }}{% else %}—{% endif %}</td>
+                  <td>{% if d.revoked %}<span class="pill busy">revoked</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
+                  <td style="text-align:right">
+                    {% if not d.revoked %}
+                    <form method="post" action="/devices/{{ d.id }}/revoke" class="inline" onsubmit="return confirm('Revoke device {{ d.system_username }}?')">
+                      <button class="danger btn-sm" type="submit">Revoke</button>
+                    </form>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% else %}
+                <tr><td colspan="5" class="empty">No devices registered yet.</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="danger-zone">
+          <div><strong>Danger zone</strong><p>Delete all devices, leases, and the audit log. Console + Tailscale settings are kept.</p></div>
+          <form method="post" action="/purge-session-data" style="margin:0"
+                onsubmit="return confirm('Delete ALL devices, leases, and audit log? Console + Tailscale settings are kept.')">
+            <button class="danger" type="submit">Delete all devices / leases / audit</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ================= AUDIT ================= -->
+      <section class="view" id="view-audit" data-title="Audit log">
+        <div class="page-head">
+          <h2>Audit log</h2>
+          <p>The 20 most recent administrative and session events.</p>
+        </div>
+        <div class="card">
+          <div class="table-wrap" data-live="audit-body">
+            <table>
+              <thead><tr><th>When</th><th>Action</th><th>Actor</th><th>Detail</th></tr></thead>
+              <tbody>
+              {% for a in audits %}
+                <tr>
+                  <td class="muted" style="white-space:nowrap">{{ when(a.created_at) }}</td>
+                  <td><span class="pill info">{{ a.action }}</span></td>
+                  <td>{{ a.actor }}</td>
+                  <td class="muted mono" style="word-break:break-word">{{ a.detail }}</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="4" class="empty">No events yet.</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- view routing (client-side, hash based) ---------- */
+  var VIEWS = ['overview', 'sessions', 'prepaid', 'consoles', 'tailscale', 'devices', 'audit'];
+  var STORE = 'cloudps.admin.view';
+
+  function currentViewName() {
+    var h = (location.hash || '').replace('#', '');
+    if (VIEWS.indexOf(h) >= 0) return h;
+    try { var s = localStorage.getItem(STORE); if (VIEWS.indexOf(s) >= 0) return s; } catch (e) {}
+    return 'overview';
+  }
+  function showView() {
+    var name = currentViewName();
+    VIEWS.forEach(function (v) {
+      var sec = document.getElementById('view-' + v);
+      if (sec) sec.classList.toggle('active', v === name);
+    });
+    document.querySelectorAll('.nav a[data-view]').forEach(function (a) {
+      var on = a.getAttribute('data-view') === name;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    var sec2 = document.getElementById('view-' + name);
+    var t = document.getElementById('page-title');
+    if (t && sec2) t.textContent = sec2.getAttribute('data-title') || name;
+    document.title = (sec2 ? sec2.getAttribute('data-title') + ' · ' : '') + 'CloudPS Admin Console';
+    try { localStorage.setItem(STORE, name); } catch (e) {}
+  }
+  window.addEventListener('hashchange', showView);
+  showView();
+
+  /* ---------- time formatting ---------- */
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtClock(s) {
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return pad(h) + ':' + pad(m) + ':' + pad(sec);
+  }
+  function fmtWords(s) {
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60, p = [];
+    if (h) p.push(h + ' hr');
+    if (m || h) p.push(m + ' min');
+    p.push(sec + ' sec');
+    return p.join(' ');
+  }
+  function localTimes(root) {
+    (root || document).querySelectorAll('time[data-localtime]').forEach(function (el) {
+      var d = new Date(el.getAttribute('datetime'));
+      if (isNaN(d.getTime())) return;
+      el.title = el.getAttribute('datetime');
+      el.textContent = d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    });
+  }
+
+  /* ---------- real-time countdown (monotonic clock) ---------- */
+  function initTimers(root, t0) {
+    (root || document).querySelectorAll('[data-timer]').forEach(function (el) {
+      if (el._t0 === undefined) {
+        el._t0 = (t0 === undefined ? performance.now() : t0);
+        el._s0 = parseInt(el.getAttribute('data-seconds'), 10) || 0;
+      }
+    });
+  }
+  function tick() {
+    var now = performance.now();
+    document.querySelectorAll('[data-timer]').forEach(function (el) {
+      var running = el.getAttribute('data-run') === '1';
+      var left = running ? Math.max(0, el._s0 - Math.floor((now - el._t0) / 1000)) : el._s0;
+      var txt = el.getAttribute('data-fmt') === 'clock' ? fmtClock(left) : fmtWords(left);
+      if (running && left === 0) txt = el.getAttribute('data-fmt') === 'clock' ? '00:00:00' : '0 sec';
+      if (el.textContent !== txt) el.textContent = txt;
+      if (running) {
+        el.classList.toggle('t-crit', left > 0 && left < 120);
+        el.classList.toggle('t-warn', left >= 120 && left < 600);
+        if (left === 0 && !el._fired) { el._fired = true; refresh(); }
+      }
+    });
+    var c = document.getElementById('live-clock');
+    if (c) c.textContent = new Date().toLocaleTimeString();
+  }
+  initTimers(document);
+  localTimes(document);
+  tick();
+  setInterval(tick, 250);
+
+  /* ---------- soft refresh of live panels ---------- */
+  var busy = false, queued = false;
+
+  function isEditing(el) {
+    var a = document.activeElement;
+    if (a && el.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return true;
+    var fields = el.querySelectorAll('input:not([type=hidden]), textarea');
+    for (var i = 0; i < fields.length; i++) {
+      if (fields[i].value !== fields[i].defaultValue) return true;
+    }
+    var sels = el.querySelectorAll('select');
+    for (var j = 0; j < sels.length; j++) {
+      var o = sels[j].options[sels[j].selectedIndex];
+      if (o && !o.defaultSelected) return true;
+    }
+    return false;
+  }
+
+  function setLive(state, text) {
+    var box = document.getElementById('live'), t = document.getElementById('live-text');
+    if (box) box.setAttribute('data-state', state);
+    if (t) t.textContent = text;
+  }
+
+  function swapPanels(doc, t0) {
+    doc.querySelectorAll('[data-live]').forEach(function (fresh) {
+      var key = fresh.getAttribute('data-live');
+      var cur = document.querySelector('[data-live="' + key + '"]');
+      if (!cur || isEditing(cur)) return;
+      if (cur.className !== fresh.className) cur.className = fresh.className;
+      cur.innerHTML = fresh.innerHTML;
+      initTimers(cur, t0);
+      localTimes(cur);
+    });
+    /* sessions badge highlight follows pending count */
+    var bs = document.querySelector('[data-live="badge-sessions"]');
+    var bp = document.querySelector('[data-live="badge-pending"]');
+    if (bs && bp) bs.classList.toggle('hot', (parseInt(bp.textContent, 10) || 0) > 0);
+  }
+
+  async function refresh() {
+    if (busy) { queued = true; return; }
+    busy = true;
+    var t0 = performance.now();
+    setLive('syncing', 'Syncing');
+    try {
+      var r = await fetch('/', { credentials: 'same-origin', cache: 'no-store' });
+      var html = await r.text();
+      if (!r.ok || html.indexOf('id="app-shell"') < 0) { location.reload(); return; }
+      swapPanels(new DOMParser().parseFromString(html, 'text/html'), t0);
+      setLive('live', 'Live');
+    } catch (e) {
+      setLive('offline', 'Reconnecting…');
+    } finally {
+      busy = false;
+      if (queued) { queued = false; refresh(); }
+    }
+  }
+
+  /* ---------- instant start/stop detection ---------- */
+  var lastSig = null, fails = 0;
+  function signature(list) {
+    return list.map(function (l) {
+      var v = l.status === 'active' ? l.ends_at : String(l.seconds_remaining);
+      return l.lease_id + ':' + l.status + ':' + v;
+    }).join('|');
+  }
+  async function poll() {
+    var delay = 2000;
+    if (!document.hidden) {
+      try {
+        var r = await fetch('/v1/admin/leases', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+        if (r.status === 401) { location.reload(); return; }
+        if (!r.ok) throw new Error('http ' + r.status);
+        var sig = signature(await r.json());
+        fails = 0;
+        if (lastSig !== null && sig !== lastSig) refresh();
+        else if (document.getElementById('live').getAttribute('data-state') === 'offline') setLive('live', 'Live');
+        lastSig = sig;
+      } catch (e) {
+        fails++;
+        setLive('offline', 'Reconnecting…');
+        delay = Math.min(15000, 2000 * Math.pow(2, Math.min(fails, 3)));
+      }
+    }
+    setTimeout(poll, delay);
+  }
+  poll();
+
+  /* slower full refresh keeps console pings + API-created prepaid orders fresh */
+  setInterval(function () { if (!document.hidden) refresh(); }, 15000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { lastSig = null; refresh(); }
+  });
+
+  /* ---------- copy redeem code ---------- */
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-copy]');
+    if (!el || !navigator.clipboard) return;
+    navigator.clipboard.writeText(el.getAttribute('data-copy')).then(function () {
+      var old = el.textContent; el.textContent = 'copied';
+      setTimeout(function () { el.textContent = old; }, 900);
+    });
+  });
+})();
+</script>
 </body>
 </html>
