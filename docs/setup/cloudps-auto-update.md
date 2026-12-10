@@ -22,10 +22,12 @@ Skip flags: `--skip-update` or env `CLOUDPS_SKIP_UPDATE=1`.
 ## Publish an update
 
 1. **Token:** Release creates `.github/token.txt` automatically if it is missing or empty (gitignored). Paste a GitHub PAT with Contents write on `baraibrothers/Button-config`, then re-run Release. See also `.github/token.txt.example`.
-2. Run `scripts\build-chiaki-share.bat` and answer **N** (Release), or `CLOUDPS_RELEASE=1` / `-Release`.
+2. Ensure Chromebox SSH is reachable (`192.168.1.7` via LAN or Tailscale/haos). Release tries a Tailscale hop automatically; if SSH is still down it **aborts before any version bump or build**.
+3. Run `scripts\build-chiaki-share.bat` and answer **N** (Release), or `CLOUDPS_RELEASE=1` / `-Release`.
 
 Release does:
 
+- Preflight Chromebox SSH (abort if unreachable — no version change)
 - Bump version from live `ps5cloud.json`
 - Package + upload Chromebox `client-files/` (`cloudps-share.zip`, versioned zip, `update-manifest.json`)
 - Push `ps5cloud.json` to GitHub via the token (raw URL below)

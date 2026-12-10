@@ -562,6 +562,31 @@ bool SessionServerClient::parseGrantPs5(const QJsonObject &obj, QString *error)
 
 StreamSessionConnectInfo SessionServerClient::makeConnectInfo() const
 {
+	// Match manual Connect path: honour Settings → Video → Window type
+	// (default Fullscreen) so managed CloudPS streams open maximized/fullscreen.
+	bool fullscreen = false, zoom = false, stretch = false;
+	if(settings_)
+	{
+		switch(settings_->GetWindowType())
+		{
+			case WindowType::Fullscreen:
+				fullscreen = true;
+				break;
+			case WindowType::Zoom:
+				zoom = true;
+				break;
+			case WindowType::Stretch:
+				stretch = true;
+				break;
+			default:
+				break;
+		}
+	}
+	else
+	{
+		fullscreen = true;
+	}
+
 	return StreamSessionConnectInfo(
 		settings_,
 		target_,
@@ -572,9 +597,9 @@ StreamSessionConnectInfo SessionServerClient::makeConnectInfo() const
 		pin_,
 		QString(),
 		false,
-		false,
-		false,
-		false);
+		fullscreen,
+		zoom,
+		stretch);
 }
 
 void SessionServerClient::finishGrantConnect()

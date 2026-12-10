@@ -1183,6 +1183,17 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         return;
     }
 
+    // Apply window type for all stream entry points (manual Connect + managed CloudPS).
+    // Managed sessions previously skipped this emit, so streams stayed windowed.
+    if (session_info.fullscreen)
+        emit windowTypeUpdated(WindowType::Fullscreen);
+    else if (session_info.zoom)
+        emit windowTypeUpdated(WindowType::Zoom);
+    else if (session_info.stretch)
+        emit windowTypeUpdated(WindowType::Stretch);
+    else
+        emit windowTypeUpdated(settings->GetWindowType());
+
     connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {

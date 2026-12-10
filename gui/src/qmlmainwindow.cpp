@@ -7662,6 +7662,16 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
         }
     }
 
+    // Alt+Enter / Alt+Return — common Windows fullscreen toggle
+    if (event->modifiers() == Qt::AltModifier
+        && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        if (windowState() != Qt::WindowFullScreen)
+            fullscreenTime();
+        else
+            normalTime();
+        return true;
+    }
+
     if (!event->modifiers().testFlag(Qt::ControlModifier))
         return false;
 

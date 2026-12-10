@@ -4,6 +4,10 @@ Ongoing decisions and gotchas. Newest at top. No secrets.
 
 ## 2026-12-10
 
+- **Release Chromebox gate**: Release mode checks Chromebox SSH first (then optional Tailscale hop); aborts before version bump/build if unreachable.
+- **Stream fullscreen**: Managed CloudPS path ignored window-type → stayed windowed. Fixed to default Fullscreen + F11 / Alt+Enter / double-click. Needs client rebuild.
+- **Same-PC / pause continuity (live confirmed)**: Register with same `machine_id` (or unique `label` if MAC shifts) keeps `system_username`. Paused leases bank `remaining_seconds` on the server — app update/relaunch does not clear them; reconnect re-queues the **same** lease as pending for Accept. Dashboard “Paused leases” / history rows are expected (banked or past), not a new-session bug.
+- **Favicon**: `assets/Icon.png` → `/static/favicon.png` on admin login/dashboard + `/download/favicon.png`.
 - **Windows File version sync**: Release now writes `CHIAKI_VERSION_*` before compile. Shipped **1.10.6** EXE reports `FileVersion=1.10.6.0` (was stuck at `1.10.1.0` while `version.txt` said 1.10.5).
 - **False “integrity check” on update**: CDN `cloudps-share.zip` was truncated to ~31MB on Chromebox while `cloudps-share-1.10.4.zip` stayed full (~214MB). In-EXE updater hashed the truncated download → “Update package failed integrity check”, then continued with the old app on OK. Restored `cloudps-share.zip` from the versioned file; GitHub `packageUrl` points at `cloudps-share-1.10.4.zip`. Updater now checks `packageSizeBytes` and shows “App updated. Click OK to launch.” after a successful apply (needs rebuild to ship).
 - **Release 1.10.4 live**: GitHub `ps5cloud.json` + CDN manifest SHA `42e8c17a…`, `mandatory=true`. Chromebox keeps `1.10.4` + `1.10.3` versioned zips; `versions.json` lists both.

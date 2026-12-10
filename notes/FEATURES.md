@@ -2,6 +2,27 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-10 — Release aborts if Chromebox SSH is down (before version bump)
+
+- **What**: `build-chiaki-share` Release preflights Chromebox SSH (LAN + Tailscale hop) **before** bumping `CHIAKI_VERSION` / building / uploading / GitHub publish. Failure → clear abort, no version change.
+- **Why**: A prior Release advanced the version while Chromebox was unreachable, leaving a half-shipped state.
+- **Paths**: `scripts/build-chiaki-share.ps1` (`Ensure-ChromeboxReachableForRelease`), `scripts/build-chiaki-share.bat`.
+- **Needs**: Tailscale/LAN to `192.168.1.7` (or `CHROMEBOX_HOST`) before choosing Release (N).
+
+## 2026-12-10 — Managed stream opens fullscreen by default
+
+- **What**: CloudPS managed sessions honour Settings window type (default **Fullscreen**) when the PS5 stream starts. Shortcuts: **F11**, **Alt+Enter**, and double-click (on by default).
+- **Why**: `SessionServerClient::makeConnectInfo()` always passed `fullscreen=false`, so managed streams stayed windowed even though the default window type is Fullscreen; `createSession` never emitted `windowTypeUpdated` on that path.
+- **Paths**: `gui/src/sessionserverclient.cpp`, `gui/src/qmlbackend.cpp`, `gui/src/qmlmainwindow.cpp`, `gui/include/settings.h`.
+- **Needs**: rebuild+Release client so customers get auto-fullscreen.
+
+## 2026-12-10 — Browser tab favicon on admin + download pages
+
+- **What**: Favicon from `assets/Icon.png` (resized PNG) on session-server login/dashboard (`/static/favicon.png`) and client download page.
+- **Why**: New browser tabs showed a generic icon; brand should match the CloudPS app icon.
+- **Paths**: `session-server/app/static/favicon.png`, templates `login.html`/`dashboard.html`; `chiaki-stack/client-files/favicon.png` + `index.html`.
+- **Needs**: none for live (deployed into running container + client-files); next full `push-chiaki-stack` rebakes image.
+
 ## 2026-12-10 — Release syncs Windows File version with package version
 
 - **What**: Before compile, Release sets `CHIAKI_VERSION_*` in `CMakeLists.txt` (and `gui/chiaking.rc`) from `AppVersion`. Explorer “File version” and in-app `Qt.application.version` match `version.txt` / `ps5cloud.json`.

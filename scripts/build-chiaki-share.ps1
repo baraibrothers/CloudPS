@@ -9,9 +9,10 @@
     Build + package locally only. No Chromebox upload, no release JSON.
 
   Release (N):
-    Bump version to next after live ps5cloud.json, package, write update-manifest,
-    upload zip(+versioned copy)+manifest to Chromebox client-files, then push
-    ps5cloud.json to GitHub Button-config using .github/token.txt (gitignored).
+    FIRST checks Chromebox SSH is reachable (LAN / Tailscale hop). Aborts with no
+    version bump and no build if Chromebox is down. Then bumps version from live
+    ps5cloud.json, package, write update-manifest, upload zip(+versioned)+manifest
+    to Chromebox client-files, then push ps5cloud.json via .github/token.txt.
 
   Use -PackageOnly to skip the full bootstrap/build and only package an existing exe.
 #>
@@ -72,7 +73,7 @@ if (-not $Testing -and -not $Release) {
         Write-Host ""
         Write-Host "Are you doing testing?" -ForegroundColor Cyan
         Write-Host "  Y = Testing  — build locally only (no Chromebox upload, no release JSON)"
-        Write-Host "  N = Release  — next version from ps5cloud.json, upload Chromebox, print JSON to copy"
+        Write-Host "  N = Release  — requires Chromebox SSH first, then version bump + upload + GitHub JSON"
         $ans = Read-Host "Testing (Y/N)"
         if ($ans -match '^[Yy]') { $Testing = $true } else { $Release = $true }
     } else {
@@ -93,6 +94,111 @@ if ($StaticSessionUrl) {
     Write-Host "Session server (static): $SessionServerUrl"
 } else {
     Write-Host "Session server: dynamic from $ConfigUrl (fallback $SessionServerUrl)"
+}
+
+function Test-TcpOpen([string]$TargetHost, [int]$Port = 22, [int]$TimeoutMs = 2500) {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($ok) {
+            try { $client.EndConnect($iar) } catch { $ok = $false }
+        }
+        if ($client.Connected) { $client.Close() } else { try { $client.Close() } catch {} }
+        return [bool]$ok
+    } catch {
+        return $false
+    }
+}
+
+function Get-ChromeboxHostCandidates([string]$Preferred) {
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($h in @(
+        $Preferred,
+        $env:CHROMEBOX_HOST,
+        "192.168.1.7",
+        "100.103.71.87"
+    )) {
+        if ([string]::IsNullOrWhiteSpace($h)) { continue }
+        $h = $h.Trim()
+        if (-not $list.Contains($h)) { $list.Add($h) }
+    }
+    return $list
+}
+
+function Ensure-ChromeboxReachableForRelease {
+    <#
+      Release preflight: Chromebox SSH must be up BEFORE any version bump or build.
+      Tries LAN/Tailscale IPs, then optional session-grant Tailscale hop (same as push-chiaki-stack).
+    #>
+    $preferred = if ($env:CHROMEBOX_HOST) { $env:CHROMEBOX_HOST } else { "192.168.1.7" }
+    Write-Host ""
+    Write-Host "Release preflight: checking Chromebox SSH before version bump / build..." -ForegroundColor Cyan
+
+    foreach ($h in (Get-ChromeboxHostCandidates $preferred)) {
+        if (Test-TcpOpen $h 22 2500) {
+            Write-Host "Chromebox SSH OK: ${h}:22" -ForegroundColor Green
+            $env:CHROMEBOX_HOST = $h
+            return $h
+        }
+        Write-Host "  SSH not open: ${h}:22"
+    }
+
+    $ts = Join-Path ${env:ProgramFiles} "Tailscale\tailscale.exe"
+    if (-not (Test-Path $ts)) {
+        throw "RELEASE ABORTED: Chromebox SSH unreachable ($((Get-ChromeboxHostCandidates $preferred) -join ', ')). Install/join Tailscale (haos 192.168.1.0/24) or set CHROMEBOX_HOST. No version bump, no build."
+    }
+
+    Write-Host "Trying Tailscale hop so Chromebox 192.168.1.7 is routable via haos..." -ForegroundColor Yellow
+    $status = & $ts status 2>&1 | Out-String
+    $needsUp = ($status -match 'Logged out') -or ($LASTEXITCODE -ne 0)
+    if (-not $needsUp) {
+        $needsUp = -not (Test-TcpOpen "192.168.1.7" 22 2500)
+    }
+    if ($needsUp) {
+        $publicBase = $SessionServerUrl.TrimEnd('/')
+        $adminPass = if ($env:CLOUDPS_ADMIN_PASSWORD) { $env:CLOUDPS_ADMIN_PASSWORD } else { "changeme" }
+        try {
+            $null = Invoke-WebRequest -Method Post -Uri "$publicBase/v1/admin/login" `
+                -ContentType "application/json" -Body (@{ password = $adminPass } | ConvertTo-Json) `
+                -SessionVariable adminSess -UseBasicParsing -TimeoutSec 20
+            $reg = Invoke-RestMethod -Method Post -Uri "$publicBase/v1/devices/register" `
+                -ContentType "application/json" `
+                -Body (@{ label = "push-hop"; machine_id = "push-hop-$(hostname)" } | ConvertTo-Json) `
+                -TimeoutSec 20
+            $auth = @{ Authorization = "Bearer $($reg.token)" }
+            $req = Invoke-WebRequest -Method Post -Uri "$publicBase/v1/sessions/request" `
+                -Headers $auth -ContentType "application/json" -Body '{}' -UseBasicParsing -TimeoutSec 30
+            $pending = $req.Content | ConvertFrom-Json
+            if (-not $pending.lease_id) { throw "session request did not return lease_id" }
+            Invoke-RestMethod -Method Post -Uri "$publicBase/v1/admin/leases/$($pending.lease_id)/approve" `
+                -WebSession $adminSess -ContentType "application/json" -Body (@{ minutes = 45 } | ConvertTo-Json) `
+                -TimeoutSec 90 | Out-Null
+            Start-Sleep -Seconds 3
+            $grant = (Invoke-WebRequest -Method Post -Uri "$publicBase/v1/sessions/request" `
+                -Headers $auth -ContentType "application/json" -Body '{}' -UseBasicParsing -TimeoutSec 90).Content | ConvertFrom-Json
+            if (-not $grant.tailscale.auth_key) { throw "grant missing Tailscale auth_key" }
+            Write-Host "Joining Tailscale with session auth key (lease $($grant.lease_id))..."
+            & $ts up --auth-key=$($grant.tailscale.auth_key) --reset --accept-routes --accept-dns=false --hostname=push-hop 2>&1 | Out-Null
+            Start-Sleep -Seconds 6
+        } catch {
+            Write-Warning "Auto Tailscale hop failed: $($_.Exception.Message)"
+        }
+    }
+
+    foreach ($h in (Get-ChromeboxHostCandidates $preferred)) {
+        if (Test-TcpOpen $h 22 3500) {
+            Write-Host "Chromebox SSH OK after Tailscale: ${h}:22" -ForegroundColor Green
+            $env:CHROMEBOX_HOST = $h
+            return $h
+        }
+    }
+    throw "RELEASE ABORTED: Chromebox SSH still unreachable. Join Tailscale (accept haos 192.168.1.0/24) or use LAN, then retry. No version bump, no build."
+}
+
+# Release must prove Chromebox is reachable BEFORE bumping CMake / building / publishing.
+if ($IsRelease) {
+    $null = Ensure-ChromeboxReachableForRelease
 }
 
 function Get-CMakeAppVersion {
