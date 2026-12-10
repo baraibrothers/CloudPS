@@ -3,32 +3,92 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta http-equiv="Cache-Control" content="no-cache"/>
   <title>CloudPS Client Download</title>
   <style>
     body { font-family: Segoe UI, system-ui, sans-serif; margin: 0; background: #000; color: #fff; min-height: 100vh; display: grid; place-items: center; }
     .card { width: min(520px, 92vw); background: #111; border: 1px solid #2a2a2a; border-radius: 14px; padding: 1.5rem; }
     img.logo { display:block; width:min(380px,100%); height:auto; margin:0 auto 1rem; }
-    h1 { margin:0 0 .5rem; font-size:1.35rem; text-align:center; }
+    h1 { margin:0 0 .35rem; font-size:1.35rem; text-align:center; }
+    .version { text-align:center; color:#9bb0c7; font-size:.95rem; margin:0 0 1rem; }
+    .version strong { color:#fff; font-weight:600; }
     a { color: #e10600; }
     .muted { color: #9bb0c7; }
-    code { background: #0a0a0a; padding: .15rem .4rem; border-radius: 6px; }
+    ol { margin: .5rem 0 0; padding-left: 1.25rem; color: #9bb0c7; }
+    ol li { margin: .35rem 0; }
+    strong { color: #fff; font-weight: 600; }
+    .prev { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid #2a2a2a; }
+    .prev h2 { margin: 0 0 .55rem; font-size: 1rem; font-weight: 600; }
+    .prev ul { list-style: none; margin: 0; padding: 0; }
+    .prev li { margin: .4rem 0; }
+    .prev .hint { font-size: .85rem; margin-top: .55rem; }
+    #prev-list:empty::before { content: "No earlier builds available yet."; color: #9bb0c7; font-size: .9rem; }
   </style>
 </head>
 <body>
   <main class="card">
     <img class="logo" src="logo.png" alt="GameXVault"/>
     <h1>CloudPS Client</h1>
-    <p class="muted">Download the portable Windows build for managed PlayStation sessions.</p>
-    <p><a href="cloudps-share.zip">Download cloudps-share.zip</a></p>
-    <p class="muted">After unzip:</p>
-    <ul>
-      <li><code>CloudPS.bat</code> — Vulkan / default</li>
-      <li><code>CloudPS-OpenGL.bat</code> — OpenGL fallback</li>
-    </ul>
-    <p class="muted">Run <code>CloudPS.exe</code> (auto-update + session server are built in). First update may take a few minutes (~200&nbsp;MB).</p>
-    <p class="muted"><code>CloudPS.bat</code> is optional (Tailscale helper + PowerShell updater). If update fails: download the zip above and unzip over your CloudPS folder.</p>
-    <p class="muted">Update mirror: <a href="update-manifest.json">update-manifest.json</a></p>
-    <p><a href="https://cloudps5.knightflix.in/">Admin / session control</a></p>
+    <p class="version">Version <strong id="build-version">…</strong></p>
+    <p class="muted">Download CloudPS for Windows, then play on the managed PlayStation.</p>
+    <p><a id="download-current" href="cloudps-share.zip">Download CloudPS</a></p>
+    <ol>
+      <li>Unzip the download to a folder on this PC.</li>
+      <li>Open <strong>CloudPS</strong> (CloudPS.exe).</li>
+      <li>The first launch may take a few minutes while it finishes setup.</li>
+    </ol>
+
+    <section class="prev" id="prev-section">
+      <h2>Previous versions</h2>
+      <ul id="prev-list"></ul>
+      <p class="muted hint">Up to 3 recent builds are kept for download.</p>
+    </section>
+
+    <p class="muted" style="margin-top:1.25rem;font-size:.85rem"><a href="https://cloudps5.knightflix.in/">Staff sign-in</a></p>
   </main>
+  <script>
+    (function () {
+      var verEl = document.getElementById("build-version");
+      var listEl = document.getElementById("prev-list");
+
+      function renderVersions(doc, fallbackCurrent) {
+        var current = (doc && doc.current) || fallbackCurrent || "";
+        if (current) verEl.textContent = current;
+
+        var versions = (doc && doc.versions) || [];
+        listEl.innerHTML = "";
+        versions.forEach(function (v, idx) {
+          if (!v || !v.version || !v.file) return;
+          // Skip the newest entry in "previous" — it's the current download above.
+          if (idx === 0 && current && v.version === current) return;
+          var li = document.createElement("li");
+          var a = document.createElement("a");
+          a.href = v.url || v.file;
+          a.textContent = "CloudPS " + v.version;
+          li.appendChild(a);
+          listEl.appendChild(li);
+        });
+      }
+
+      Promise.all([
+        fetch("update-manifest.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+        fetch("versions.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+      ]).then(function (pair) {
+        var manifest = pair[0];
+        var versions = pair[1];
+        var fallback = manifest && manifest.version ? String(manifest.version) : "";
+        if (!versions && fallback) {
+          versions = {
+            current: fallback,
+            versions: [{ version: fallback, file: "cloudps-share.zip", url: "cloudps-share.zip" }]
+          };
+        }
+        renderVersions(versions, fallback);
+        if (!verEl.textContent || verEl.textContent === "…") {
+          verEl.textContent = fallback || "latest";
+        }
+      });
+    })();
+  </script>
 </body>
 </html>

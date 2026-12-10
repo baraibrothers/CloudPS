@@ -7,7 +7,7 @@ Customers normally double-click **`CloudPS.exe`**. On startup the EXE:
 1. Fetches **`ps5cloud.json`** from GitHub (`update.*` + `cloudps.sessionServerUrl`).
 2. Falls back to `https://cloudps5.knightflix.in/download/update-manifest.json` if needed.
 3. Compares `update.version` to local `version.txt` (or the built-in app version).
-4. If newer: downloads `packageUrl`, verifies `packageSha256`, extracts over the install folder (Windows rename-replace for the running EXE/DLLs), writes `version.txt`, relaunches itself with `--skip-update`, and exits.
+4. If newer: downloads `packageUrl`, checks `packageSizeBytes` when set, verifies `packageSha256`, extracts over the install folder (Windows rename-replace for the running EXE/DLLs), writes `version.txt`, shows “App updated. Click OK to launch.”, then relaunches with `--skip-update` and exits.
 5. If already current (or update skipped): continues into the app and ensures a session-server URL is set (from JSON, or `https://cloudps5.knightflix.in`).
 
 `CloudPS.bat` still works (runs `cloudps-auto-update.ps1` then starts the EXE) but is **optional** for customers.

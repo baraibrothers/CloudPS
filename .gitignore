@@ -81,9 +81,13 @@ chiaki-stack/client-files/*-share.new.zip
 dist/e2e-grant-secrets.json
 dist/e2e-*.json
 dist/*.log
+dist/*.err
 dist/e2e-*.log
 dist/e2e-*.log.out
 dist/*.log.out
+dist/*token*
+dist/ps5cloud.release.json
+dist/last-*-locations.txt
 
 # GitHub PAT for release auto-push of Button-config/ps5cloud.json (never commit)
 .github/token.txt

@@ -2,6 +2,27 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-10 — Release syncs Windows File version with package version
+
+- **What**: Before compile, Release sets `CHIAKI_VERSION_*` in `CMakeLists.txt` (and `gui/chiaking.rc`) from `AppVersion`. Explorer “File version” and in-app `Qt.application.version` match `version.txt` / `ps5cloud.json`.
+- **Why**: 1.10.4/1.10.5 packages bumped `version.txt` only; EXE stayed `1.10.1.0` from stale CMake/`chiaking.rc.in`.
+- **Paths**: `scripts/build-chiaki-share.ps1` (`Set-SourceAppVersion`), `CMakeLists.txt`, `gui/chiaking.rc(.in)`.
+- **Needs**: one Release rebuild so a new EXE embeds the matching VERSIONINFO.
+
+## 2026-12-10 — Update success dialog + incomplete-download check
+
+- **What**: After a successful in-EXE apply, show “App updated. Click OK to launch.” before relaunch. If `packageSizeBytes` is set and the downloaded zip size differs, show “Update download was incomplete” instead of a misleading SHA failure.
+- **Why**: Truncated CDN `cloudps-share.zip` (~31MB vs ~214MB) made SHA fail after download UI hit 100%; customers saw a critical error even though the flow looked finished.
+- **Paths**: `gui/src/cloudpsautoupdater.cpp`; Chromebox `client-files/cloudps-share.zip` restored from `cloudps-share-1.10.4.zip`.
+- **Needs**: rebuild+Release so customers get the new dialog text; size check helps on current JSON immediately once a build that includes it ships.
+
+## 2026-12-10 — GitHub ps5cloud.json push via curl (PowerShell `?` URL fix)
+
+- **What**: Release publish uses `curl.exe` with `'{0}?ref={1}' -f $apiBase,$Branch` (never `"$api?ref=…"`). Live `1.10.4` pushed (`mandatory: true`, SHA `42e8c17a…`).
+- **Why**: Windows PowerShell mangled the Contents API query string → “Invalid URI: The hostname could not be parsed” / curl Bad hostname after Chromebox upload succeeded.
+- **Paths**: `scripts/build-chiaki-share.ps1` (`Publish-Ps5CloudJsonToGitHub`).
+- **Needs**: none; next Release should auto-push when `.github/token.txt` is set.
+
 ## 2026-12-10 — Release auto-pushes ps5cloud.json via .github/token.txt
 
 - **What**: `build-chiaki-share` Release pushes `ps5cloud.json` to `baraibrothers/Button-config` through the GitHub Contents API. Token from gitignored `.github/token.txt` (or `BUTTON_CONFIG_TOKEN` / `GITHUB_TOKEN`). Example at `.github/token.txt.example`.

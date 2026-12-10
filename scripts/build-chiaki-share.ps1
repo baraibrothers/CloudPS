@@ -107,6 +107,45 @@ function Get-CMakeAppVersion {
     return "$maj.$min.$pat"
 }
 
+function Set-SourceAppVersion([string]$Version) {
+    # Keep CMake + Windows VERSIONINFO (chiaking.rc via .rc.in) in sync with package AppVersion.
+    # Explorer "File version" and the in-app corner label both come from CHIAKI_VERSION at compile time.
+    $clean = ($Version -replace '[^0-9.].*', '').Trim('.')
+    $parts = $clean.Split('.')
+    while ($parts.Count -lt 3) { $parts += "0" }
+    $maj = [string]([int]$parts[0]); $min = [string]([int]$parts[1]); $pat = [string]([int]$parts[2])
+    $cmakeLists = Join-Path $RepoRoot "CMakeLists.txt"
+    if (-not (Test-Path $cmakeLists)) { throw "Missing $cmakeLists" }
+    $text = Get-Content $cmakeLists -Raw
+    $orig = $text
+    $text = [regex]::Replace($text, '(?m)^(set\(CHIAKI_VERSION_MAJOR)\s+\d+(\))', "`$1 $maj`$2")
+    $text = [regex]::Replace($text, '(?m)^(set\(CHIAKI_VERSION_MINOR)\s+\d+(\))', "`$1 $min`$2")
+    $text = [regex]::Replace($text, '(?m)^(set\(CHIAKI_VERSION_PATCH)\s+\d+(\))', "`$1 $pat`$2")
+    if ($text -eq $orig) {
+        $cur = Get-CMakeAppVersion
+        if ($cur -eq "$maj.$min.$pat") {
+            Write-Host "CMake CHIAKI_VERSION already $cur"
+            return
+        }
+        throw "Failed to update CHIAKI_VERSION_* in CMakeLists.txt (still $cur, wanted $maj.$min.$pat)"
+    }
+    # UTF-8 without BOM — a BOM breaks some CMake parses on Windows.
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($cmakeLists, $text, $utf8)
+    Write-Host "Synced CMake CHIAKI_VERSION -> $maj.$min.$pat (Windows File version + UI)" -ForegroundColor Magenta
+
+    # Keep checked-in chiaking.rc aligned for editors; cmake configure regenerates it from .rc.in.
+    $rcPath = Join-Path $RepoRoot "gui\chiaking.rc"
+    if (Test-Path $rcPath) {
+        $rc = Get-Content $rcPath -Raw
+        $rc = [regex]::Replace($rc, '(?m)^#define VER_FILEVERSION\s+.*$', "#define VER_FILEVERSION             $maj,$min,$pat,0")
+        $rc = [regex]::Replace($rc, '(?m)^#define VER_FILEVERSION_STR\s+.*$', "#define VER_FILEVERSION_STR         `"$maj.$min.$pat.0\0`"")
+        $rc = [regex]::Replace($rc, '(?m)^#define VER_PRODUCTVERSION\s+.*$', "#define VER_PRODUCTVERSION          $maj,$min,$pat,0")
+        $rc = [regex]::Replace($rc, '(?m)^#define VER_PRODUCTVERSION_STR\s+.*$', "#define VER_PRODUCTVERSION_STR      `"$maj.$min.$pat.0\0`"")
+        [System.IO.File]::WriteAllText($rcPath, $rc, $utf8)
+    }
+}
+
 function Get-RemotePs5CloudVersion([string]$url) {
     try {
         $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
@@ -158,10 +197,13 @@ function Publish-ClientFilesToChromebox {
     $env:CLOUDPS_UPLOAD_ZIP = $ZipPath
     $env:CLOUDPS_UPLOAD_MANIFEST = $ManifestPath
     $env:CLOUDPS_UPLOAD_VERSIONED_NAME = $VersionedZipName
+    $indexLocal = Join-Path $ClientFiles "index.html"
+    if (Test-Path $indexLocal) { $env:CLOUDPS_UPLOAD_INDEX = $indexLocal }
     $pyFile = Join-Path $env:TEMP ("cloudps-upload-client-{0}.py" -f [guid]::NewGuid().ToString("n"))
     $pyBody = @'
 import os
 import pathlib
+import re
 import sys
 
 try:
@@ -171,25 +213,75 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "paramiko"])
     import paramiko
 
+KEEP_VERSIONED = 3
+VERSIONED_RE = re.compile(r"^cloudps-share-(\d+)\.(\d+)\.(\d+)\.zip$")
+
 host = os.environ.get("CHROMEBOX_HOST", "192.168.1.7")
 password = os.environ["CHROMEBOX_SSH_PASS"]
 remote = os.environ.get("CHROMEBOX_REMOTE_DIR", "/opt/cloudps").rstrip("/")
+client_files = f"{remote}/client-files"
 zip_path = pathlib.Path(os.environ["CLOUDPS_UPLOAD_ZIP"])
 manifest_path = pathlib.Path(os.environ["CLOUDPS_UPLOAD_MANIFEST"])
 versioned_name = os.environ["CLOUDPS_UPLOAD_VERSIONED_NAME"]
 files = [
-    (zip_path, f"{remote}/client-files/cloudps-share.zip"),
-    (zip_path, f"{remote}/client-files/{versioned_name}"),
-    (manifest_path, f"{remote}/client-files/update-manifest.json"),
+    (zip_path, f"{client_files}/cloudps-share.zip"),
+    (zip_path, f"{client_files}/{versioned_name}"),
+    (manifest_path, f"{client_files}/update-manifest.json"),
 ]
 client = paramiko.SSHClient()
 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 client.connect(host, username="root", password=password, timeout=25)
-client.exec_command(f"mkdir -p {remote}/client-files")
+client.exec_command(f"mkdir -p {client_files}")
 sftp = client.open_sftp()
 for local, rem in files:
     print(f"upload {local.name} -> {rem} ({local.stat().st_size / 1e6:.1f} MB)", flush=True)
     sftp.put(str(local), rem)
+
+# Keep only the newest N versioned archives (cloudps-share-X.Y.Z.zip).
+# Leave cloudps-share.zip / manifest / index / logo alone.
+versioned = []
+for name in sftp.listdir(client_files):
+    m = VERSIONED_RE.match(name)
+    if not m:
+        continue
+    ver = tuple(int(x) for x in m.groups())
+    versioned.append((ver, name))
+versioned.sort(key=lambda item: item[0], reverse=True)
+keep_list = versioned[:KEEP_VERSIONED]
+keep = {name for _, name in keep_list}
+for ver, name in versioned[KEEP_VERSIONED:]:
+    rem = f"{client_files}/{name}"
+    print(f"prune old version {name} (keep {KEEP_VERSIONED})", flush=True)
+    sftp.remove(rem)
+
+# versions.json powers the download page "Previous versions" list
+import json
+from datetime import datetime, timezone
+versions_doc = {
+    "current": ".".join(str(x) for x in keep_list[0][0]) if keep_list else "",
+    "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    "versions": [
+        {
+            "version": ".".join(str(x) for x in ver),
+            "file": name,
+            "url": name,
+        }
+        for ver, name in keep_list
+    ],
+}
+versions_local = pathlib.Path(os.environ.get("TEMP", "/tmp")) / "cloudps-versions.json"
+versions_local.write_text(json.dumps(versions_doc, indent=2) + "\n", encoding="utf-8")
+sftp.put(str(versions_local), f"{client_files}/versions.json")
+print(f"wrote versions.json ({len(keep_list)} entries)", flush=True)
+
+# Keep download page in sync when present locally
+index_local = pathlib.Path(os.environ.get("CLOUDPS_UPLOAD_INDEX", ""))
+if index_local.is_file():
+    print(f"upload {index_local.name} -> {client_files}/index.html", flush=True)
+    sftp.put(str(index_local), f"{client_files}/index.html")
+
+kept = ", ".join(name for _, name in keep_list) if keep_list else "(none)"
+print(f"versioned zips kept ({len(keep)}): {kept}", flush=True)
 sftp.close()
 client.close()
 print("chromebox client-files upload ok", flush=True)
@@ -207,6 +299,7 @@ print("chromebox client-files upload ok", flush=True)
         Remove-Item Env:CLOUDPS_UPLOAD_ZIP -ErrorAction SilentlyContinue
         Remove-Item Env:CLOUDPS_UPLOAD_MANIFEST -ErrorAction SilentlyContinue
         Remove-Item Env:CLOUDPS_UPLOAD_VERSIONED_NAME -ErrorAction SilentlyContinue
+        Remove-Item Env:CLOUDPS_UPLOAD_INDEX -ErrorAction SilentlyContinue
     }
     if ($code -ne 0) { throw "Chromebox client-files upload failed (exit $code)" }
 }
@@ -317,51 +410,83 @@ function Publish-Ps5CloudJsonToGitHub {
         return $false
     }
 
+    # Prefer curl.exe. Also never interpolate "?ref=..." into a PowerShell double-quoted
+    # string next to a variable — Windows PowerShell can mangle '?' and yield
+    # "Invalid URI: The hostname could not be parsed" / curl Bad hostname.
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) {
+        Write-Warning "curl.exe not found — cannot push ps5cloud.json to GitHub"
+        return $false
+    }
+
     $apiBase = "https://api.github.com/repos/$Owner/$Repo/contents/$Path"
-    $headers = @{
-        Authorization = "Bearer $token"
-        Accept        = "application/vnd.github+json"
-        "User-Agent"  = "cloudps-build-chiaki-share"
-        "X-GitHub-Api-Version" = "2022-11-28"
-    }
+    $getOut = Join-Path $env:TEMP ("cloudps-gh-get-{0}.json" -f [guid]::NewGuid().ToString("n"))
+    $putOut = Join-Path $env:TEMP ("cloudps-gh-put-{0}.json" -f [guid]::NewGuid().ToString("n"))
+    $bodyFile = Join-Path $env:TEMP ("cloudps-gh-body-{0}.json" -f [guid]::NewGuid().ToString("n"))
 
-    $existingSha = $null
     try {
-        $existing = Invoke-RestMethod -Method Get -Uri "$apiBase?ref=$Branch" -Headers $headers -TimeoutSec 30
-        $existingSha = $existing.sha
-    } catch {
-        $status = $null
-        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
-        if ($status -ne 404) {
-            throw "Failed to read GitHub $Path : $($_.Exception.Message)"
-        }
-    }
-
-    # Normalize JSON (no BOM) then base64 for Contents API
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($JsonBody.Trim() + "`n"))
-    $contentB64 = [Convert]::ToBase64String($bytes)
-    $payload = @{
-        message = "chore(cloudps): publish ps5cloud.json $AppVersion"
-        content = $contentB64
-        branch  = $Branch
-    }
-    if ($existingSha) { $payload.sha = $existingSha }
-
-    $body = $payload | ConvertTo-Json -Compress
-    Write-Host "Pushing ps5cloud.json $AppVersion to $Owner/$Repo ($Branch)..." -ForegroundColor Magenta
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = "Stop"
-    try {
-        $resp = Invoke-RestMethod -Method Put -Uri $apiBase -Headers $headers -Body $body -ContentType "application/json; charset=utf-8" -TimeoutSec 60
-    } catch {
-        throw "GitHub Contents API update failed: $($_.Exception.Message)"
-    } finally {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $getUrl = '{0}?ref={1}' -f $apiBase, $Branch
+        $getCode = & curl.exe -sS -o $getOut -w "%{http_code}" `
+            -H "Authorization: Bearer $token" `
+            -H "Accept: application/vnd.github+json" `
+            -H "User-Agent: cloudps-build-chiaki-share" `
+            -H "X-GitHub-Api-Version: 2022-11-28" `
+            --url $getUrl
         $ErrorActionPreference = $prev
+
+        $existingSha = $null
+        if ($getCode -eq "200") {
+            $existing = Get-Content -Raw $getOut | ConvertFrom-Json
+            $existingSha = $existing.sha
+        } elseif ($getCode -ne "404") {
+            $msg = $null
+            try { $msg = (Get-Content -Raw $getOut | ConvertFrom-Json).message } catch { }
+            Write-Warning "GitHub GET $Path failed (HTTP $getCode): $msg"
+            Write-Host "Manual fallback: paste the JSON above into $Owner/$Repo/$Path" -ForegroundColor Yellow
+            return $false
+        }
+
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes(($JsonBody.Trim() + "`n"))
+        $contentB64 = [Convert]::ToBase64String($bytes)
+        $payload = [ordered]@{
+            message = "chore(cloudps): publish ps5cloud.json $AppVersion"
+            content = $contentB64
+            branch  = $Branch
+        }
+        if ($existingSha) { $payload.sha = $existingSha }
+        # ASCII JSON body file for curl --data-binary
+        [System.IO.File]::WriteAllText($bodyFile, (($payload | ConvertTo-Json -Compress)))
+
+        Write-Host "Pushing ps5cloud.json $AppVersion to $Owner/$Repo ($Branch)..." -ForegroundColor Magenta
+        $ErrorActionPreference = "Continue"
+        $putCode = & curl.exe -sS -o $putOut -w "%{http_code}" -X PUT `
+            -H "Authorization: Bearer $token" `
+            -H "Accept: application/vnd.github+json" `
+            -H "User-Agent: cloudps-build-chiaki-share" `
+            -H "X-GitHub-Api-Version: 2022-11-28" `
+            -H "Content-Type: application/json" `
+            --data-binary "@$bodyFile" `
+            --url $apiBase
+        $ErrorActionPreference = $prev
+
+        if ($putCode -ne "200" -and $putCode -ne "201") {
+            $msg = $null
+            try { $msg = (Get-Content -Raw $putOut | ConvertFrom-Json).message } catch { }
+            Write-Warning "GitHub PUT $Path failed (HTTP $putCode): $msg"
+            Write-Host "Manual fallback: paste the JSON above into $Owner/$Repo/$Path" -ForegroundColor Yellow
+            return $false
+        }
+
+        $resp = Get-Content -Raw $putOut | ConvertFrom-Json
+        $html = $resp.content.html_url
+        Write-Host "GitHub updated: $html" -ForegroundColor Green
+        Write-Host "Raw URL: https://raw.githubusercontent.com/$Owner/$Repo/refs/heads/$Branch/$Path" -ForegroundColor Green
+        return $true
+    } finally {
+        Remove-Item -Force $getOut, $putOut, $bodyFile -ErrorAction SilentlyContinue
     }
-    $html = $resp.content.html_url
-    Write-Host "GitHub updated: $html" -ForegroundColor Green
-    Write-Host "Raw URL: https://raw.githubusercontent.com/$Owner/$Repo/refs/heads/$Branch/$Path" -ForegroundColor Green
-    return $true
 }
 
 # Resolve package version early (release bumps from live JSON).
@@ -383,6 +508,12 @@ if (-not $AppVersion) {
         $AppVersion = Get-CMakeAppVersion
         Write-Host "Testing package version (CMake): $AppVersion"
     }
+}
+
+# Embed AppVersion into CMake / Windows VERSIONINFO before compile so Explorer
+# "File version" and Qt.application.version match the release package.
+if ($AppVersion) {
+    Set-SourceAppVersion $AppVersion
 }
 
 function Find-ChiakiExe {
@@ -796,6 +927,19 @@ if (-not $SkipZip) {
         $versionedLocal = Join-Path $ClientFiles $versionedZipName
         Copy-Item $ShareZip $versionedLocal -Force
         Write-Host "Wrote versioned zip: $versionedLocal"
+
+        # Local mirror: keep only newest 3 versioned archives
+        $localVersioned = @(Get-ChildItem -Path $ClientFiles -Filter "cloudps-share-*.zip" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^cloudps-share-\d+\.\d+\.\d+\.zip$' } |
+            Sort-Object {
+                if ($_.Name -match '^cloudps-share-(\d+)\.(\d+)\.(\d+)\.zip$') {
+                    [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
+                } else { [version]"0.0.0" }
+            } -Descending)
+        foreach ($old in $localVersioned | Select-Object -Skip 3) {
+            Write-Host "Prune local old version: $($old.Name)"
+            Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+        }
 
         Write-Host ""
         Write-Host "Uploading client package to Chromebox (release)..." -ForegroundColor Magenta

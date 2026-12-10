@@ -4,6 +4,12 @@ Ongoing decisions and gotchas. Newest at top. No secrets.
 
 ## 2026-12-10
 
+- **Windows File version sync**: Release now writes `CHIAKI_VERSION_*` before compile. Shipped **1.10.6** EXE reports `FileVersion=1.10.6.0` (was stuck at `1.10.1.0` while `version.txt` said 1.10.5).
+- **False “integrity check” on update**: CDN `cloudps-share.zip` was truncated to ~31MB on Chromebox while `cloudps-share-1.10.4.zip` stayed full (~214MB). In-EXE updater hashed the truncated download → “Update package failed integrity check”, then continued with the old app on OK. Restored `cloudps-share.zip` from the versioned file; GitHub `packageUrl` points at `cloudps-share-1.10.4.zip`. Updater now checks `packageSizeBytes` and shows “App updated. Click OK to launch.” after a successful apply (needs rebuild to ship).
+- **Release 1.10.4 live**: GitHub `ps5cloud.json` + CDN manifest SHA `42e8c17a…`, `mandatory=true`. Chromebox keeps `1.10.4` + `1.10.3` versioned zips; `versions.json` lists both.
+- **GitHub push “Invalid URI” root cause**: PowerShell mangled `?ref=` in `"$apiBase?ref=$Branch"` (curl Bad hostname). Fix: `'{0}?ref={1}' -f …` + `curl.exe --url`. Do not use Invoke-RestMethod for this Contents PUT.
+- **Download page previous versions**: `versions.json` lists up to 3 retained builds; index shows “Previous versions” links. Release upload writes `versions.json` + refreshes `index.html`.
+- **Chromebox keeps 3 versioned zips**: Release upload prunes older `cloudps-share-X.Y.Z.zip` on Chromebox; always keeps latest 3 + current `cloudps-share.zip`.
 - **Release JSON always `update.mandatory: true`**: `build-chiaki-share` Release hard-codes mandatory true; live 1.10.3 JSON updated to match.
 - **Release 1.10.3 shipped to Chromebox**: SHA `8e97af3e30b84818b6b757bd94b635f1069476002507df14c6fb3eaf93c3cdb7`, size `200817714`. Public `/download/update-manifest.json` matches. Session-server redeployed (PC name + fingerprint on dashboard). GitHub raw still needs token push for `1.10.3` if not updated yet.
 - **Release → GitHub JSON**: `build-chiaki-share` Release reads `.github/token.txt` (gitignored) and PUTs `ps5cloud.json` to Button-config. If the file is missing/empty, Release **creates** the stub at `.github/token.txt` and prints paste instructions (still gitignored).

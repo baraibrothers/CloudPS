@@ -1,9 +1,9 @@
 {
-    "version":  "1.10.3",
+    "version":  "1.10.6",
     "packageUrl":  "https://cloudps5.knightflix.in/download/cloudps-share.zip",
-    "packageSha256":  "8e97af3e30b84818b6b757bd94b635f1069476002507df14c6fb3eaf93c3cdb7",
-    "packageSizeBytes":  200817714,
+    "packageSha256":  "8dc81be4c8b27e68c651f161bf4a5be27d5bae756032647c945349d06a6be8cd",
+    "packageSizeBytes":  224317835,
     "sessionServerUrl":  "https://cloudps5.knightflix.in",
-    "publishedAt":  "2026-12-09T21:21:21.8290309Z",
+    "publishedAt":  "2026-12-09T22:33:46.8881102Z",
     "configUrlHint":  "https://raw.githubusercontent.com/baraibrothers/Button-config/main/ps5cloud.json"
 }

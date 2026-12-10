@@ -434,6 +434,20 @@ CloudPsAutoUpdateResult CloudPsAutoUpdater::run(const QStringList &relaunchArgs)
 		return result;
 	}
 
+	const qint64 gotBytes = QFileInfo(zipPath).size();
+	if(update.packageSizeBytes > 0 && gotBytes != update.packageSizeBytes)
+	{
+		result.message = QStringLiteral("size mismatch (%1 vs %2)").arg(gotBytes).arg(update.packageSizeBytes);
+		QFile::remove(zipPath);
+		if(update.mandatory)
+		{
+			QMessageBox::critical(nullptr, QStringLiteral("CloudPS"),
+				QCoreApplication::translate("CloudPsAutoUpdater",
+					"Update download was incomplete. Please try again."));
+		}
+		return result;
+	}
+
 	if(!update.packageSha256.isEmpty())
 	{
 		progress.setLabelText(QCoreApplication::translate("CloudPsAutoUpdater", "Verifying package…"));
@@ -521,6 +535,11 @@ CloudPsAutoUpdateResult CloudPsAutoUpdater::run(const QStringList &relaunchArgs)
 		args.append(QStringLiteral("--session-server"));
 		args.append(sessionUrl);
 	}
+
+	progress.close();
+	QMessageBox::information(nullptr, QStringLiteral("CloudPS"),
+		QCoreApplication::translate("CloudPsAutoUpdater",
+			"App updated. Click OK to launch."));
 
 	const QString exePath = QDir(appDir).filePath(QStringLiteral("CloudPS.exe"));
 	qputenv("CLOUDPS_SKIP_UPDATE", "1");
