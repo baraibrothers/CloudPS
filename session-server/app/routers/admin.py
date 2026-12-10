@@ -24,6 +24,7 @@ from app.schemas import (
     TailscaleSettingsIn,
     TailscaleSettingsOut,
 )
+from app.booking import list_open_prepaid_orders
 from app.capture import CaptureError, capture_bundle, capture_health
 from app.services import (
     BusyError,
@@ -406,7 +407,11 @@ async def revoke_device(
 
 @router.post("/v1/admin/purge-session-data", dependencies=[Depends(require_admin)])
 def purge_session_data(db: Session = Depends(get_db)):
-    """Delete all devices, leases, and audit rows. Keeps console + Tailscale settings."""
+    """Delete devices, leases, and audit rows only.
+
+    Never deletes prepaid_orders (GameVault booking queue), console configs,
+    or server_settings. Deploy updates must also leave that durable state alone.
+    """
     n_leases = db.query(Lease).delete()
     n_devices = db.query(Device).delete()
     n_audit = db.query(AuditLog).delete()
@@ -469,7 +474,13 @@ async def admin_approve_lease(
         raise HTTPException(status_code=404, detail="lease not found")
     try:
         lease = await approve_lease(
-            db, settings, ts, lease, minutes=body.minutes, actor="admin"
+            db,
+            settings,
+            ts,
+            lease,
+            minutes=body.minutes,
+            prepaid_order_id=body.prepaid_order_id,
+            actor="admin",
         )
     except BusyError as exc:
         raise HTTPException(
@@ -541,6 +552,7 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
     lease_view = _lease_out(db, lease) if lease else None
     pending_views = [_lease_out(db, p) for p in pending_leases(db)]
     paused_views = [_lease_out(db, p) for p in paused_leases(db)]
+    open_prepaid_orders = list_open_prepaid_orders(db)
     devices = db.scalars(select(Device).order_by(Device.created_at.desc()).limit(20)).all()
     audits = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(20)).all()
     return templates.TemplateResponse(
@@ -554,6 +566,7 @@ def admin_home(request: Request, db: Session = Depends(get_db), settings: Settin
             "lease": lease_view,
             "pending_leases": pending_views,
             "paused_leases": paused_views,
+            "open_prepaid_orders": open_prepaid_orders,
             "devices": devices,
             "audits": audits,
         },
@@ -702,11 +715,20 @@ async def admin_approve_form(
     settings: Settings = Depends(get_settings),
     ts: TailscaleClient = Depends(get_tailscale),
     minutes: int = Form(60),
+    prepaid_order_id: str = Form(""),
 ):
     lease = db.get(Lease, lease_id)
     if lease:
         try:
-            await approve_lease(db, settings, ts, lease, minutes=minutes, actor="admin")
+            await approve_lease(
+                db,
+                settings,
+                ts,
+                lease,
+                minutes=minutes,
+                prepaid_order_id=(prepaid_order_id or "").strip() or None,
+                actor="admin",
+            )
         except (BusyError, ConfigError, NotFoundError, CaptureError):
             pass
     return RedirectResponse(url="/", status_code=303)

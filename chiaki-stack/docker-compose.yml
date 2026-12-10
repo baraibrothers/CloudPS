@@ -26,8 +26,14 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       CAPTURE_URL: ${CAPTURE_URL:-http://192.168.1.7:18082}
       PS5_LAN_HOST: ${PS5_LAN_HOST:-192.168.1.21}
+      BOOKING_API_KEY: ${BOOKING_API_KEY:-}
+      BOOKING_ORDER_TTL_DAYS: ${BOOKING_ORDER_TTL_DAYS:-7}
     volumes:
-      - session-data:/data
+      # Durable SQLite (leases, prepaid booking queue, consoles, settings).
+      # Host path survives image rebuilds; push must NEVER wipe this dir.
+      - type: bind
+        source: /var/lib/cloudps
+        target: /data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
       interval: 15s
@@ -73,10 +79,9 @@ services:
       retries: 3
       start_period: 10s
 
-volumes:
-  session-data:
-    # Stable name so rebrand from chiaki-ps5 does not orphan the SQLite DB.
-    name: cloudps-session-data
+# No named app volumes. Durable state is bind-mounted from /var/lib/cloudps.
+# Legacy named volumes (cloudps-session-data / chiaki-ps5_session-data) are
+# migrated once by push-chiaki-stack.py and left in place (never pruned).
 
 networks:
   cloudps-net:

@@ -94,6 +94,8 @@ def init_db() -> None:
                     conn.execute(text("ALTER TABLE leases ADD COLUMN console_id INTEGER"))
                 if "remaining_seconds" not in lease_cols:
                     conn.execute(text("ALTER TABLE leases ADD COLUMN remaining_seconds INTEGER DEFAULT 0"))
+                if "prepaid_order_id" not in lease_cols:
+                    conn.execute(text("ALTER TABLE leases ADD COLUMN prepaid_order_id VARCHAR(36)"))
             dev_exists = conn.execute(
                 text("SELECT name FROM sqlite_master WHERE type='table' AND name='devices'")
             ).fetchone()

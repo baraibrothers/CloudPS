@@ -42,3 +42,28 @@ chiaki-ng.exe --opengl --session-server https://cloudps5.knightflix.in
 ```
 
 PS5 secrets stay on the server. Clients only persist the session-server URL (no PS5 keys on disk in managed mode).
+
+## GameVault booking API
+
+Server-to-server prepaid booking used by GameVault after UPI approve. Cloud Admin UI / UPI stay in GameVault; CloudPS owns leases + this queue.
+
+- Base URL: `https://cloudps5.knightflix.in` (LAN `:18080`)
+- Auth: `Authorization: Bearer <BOOKING_API_KEY>` **or** `X-Booking-Key: <BOOKING_API_KEY>`
+- Env: `BOOKING_API_KEY` (required). Missing/wrong key → **401** `{ "detail": "...", "code": "BOOKING_UNAUTHORIZED" }`. Optional `BOOKING_ORDER_TTL_DAYS=7`.
+- Set the same key in Chromebox `chiaki-stack` `.env` (`BOOKING_API_KEY=...`) — compose passes it into `session-server`.
+
+| GameVault field | CloudPS field |
+| --- | --- |
+| `orders.id` | `external_order_id` (idempotent create key; not payment id) |
+| rental SKU → console | `console_kind`: `ps5` \| `ps4_pro` only (not catalog `ps4` / `ps4_ps5`) |
+| paid minutes | `duration_minutes` (1–1440) |
+
+Endpoints:
+
+- `GET /v1/booking/availability` — per-kind `free_now`, `available_in_seconds`, `available_in` `{hours,minutes,seconds}` (paused leases do not block; open prepaid orders add to FIFO ETA)
+- `POST /v1/booking/orders` — create (idempotent on `external_order_id`); echoes `external_order_id`, `duration_minutes`, `console_kind`, `status`, `queue_position`, `queue_eta_seconds`, `redeem_code`, `order_id`. Optional `require_free_now`, `amount`/`currency` (display-only).
+- `GET /v1/booking/orders` — list (`?status=open`)
+- `GET /v1/booking/orders/{id}` — by internal `order_id` or `external_order_id`
+- `POST /v1/booking/orders/{id}/cancel` — only while `open` (else **409** `BOOKING_NOT_CANCELLABLE`)
+
+Dashboard: **Open prepaid orders** list + Accept dropdown links an open order (minutes from order → mark `consumed`). Banked resume Accept does **not** consume a website order.

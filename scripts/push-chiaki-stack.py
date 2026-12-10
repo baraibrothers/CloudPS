@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Push CloudPS stack to Chromebox. Password via CHROMEBOX_SSH_PASS only."""
+"""Push CloudPS stack to Chromebox. Password via CHROMEBOX_SSH_PASS only.
+
+Safe-update contract (immutable):
+- Replace /opt/cloudps code + rebuild/retag images + recreate containers only
+- NEVER wipe /var/lib/cloudps (session.db: leases, prepaid booking queue, consoles, settings)
+- NEVER overwrite /opt/cloudps/.env once it exists (BOOKING_API_KEY, admin secrets, Tailscale seeds)
+- NEVER docker compose down -v / volume prune / system prune --volumes
+- NEVER upload a local .env or SQLite into the remote tree as a replacement
+"""
 from __future__ import annotations
 
 import os
@@ -15,8 +23,10 @@ import paramiko
 HOST = os.environ.get("CHROMEBOX_HOST", "192.168.1.7")
 PASSWORD = os.environ.get("CHROMEBOX_SSH_PASS")
 REMOTE = os.environ.get("CHROMEBOX_REMOTE_DIR", "/opt/cloudps")
+REMOTE_DATA_DIR = os.environ.get("CLOUDPS_REMOTE_DATA_DIR", "/var/lib/cloudps")
 STACK = os.environ.get("CHIAKI_STACK_NAME", os.environ.get("CLOUDPS_STACK_NAME", "cloudps"))
 PUBLIC_BASE = os.environ.get("CLOUDPS_PUBLIC_BASE", "https://cloudps5.knightflix.in").rstrip("/")
+LEGACY_VOLUMES = ("cloudps-session-data", "chiaki-ps5_session-data")
 HOST_CANDIDATES = []
 for h in (
     HOST,
@@ -29,6 +39,10 @@ for h in (
 
 if not PASSWORD:
     print("Set CHROMEBOX_SSH_PASS", file=sys.stderr)
+    sys.exit(1)
+
+if REMOTE.rstrip("/") in (REMOTE_DATA_DIR.rstrip("/"), "/var/lib/cloudps"):
+    print("CHROMEBOX_REMOTE_DIR must not equal the durable data dir", file=sys.stderr)
     sys.exit(1)
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -272,7 +286,12 @@ docker info >/dev/null && echo docker_ok
         f"""
 set -e
 STACK='{REMOTE}'
+DATA='{REMOTE_DATA_DIR}'
 NAME='{STACK}'
+if [ "$STACK" = "$DATA" ] || [ "$STACK" = "/var/lib/cloudps" ]; then
+  echo "Refusing to sync code into durable data dir $DATA" >&2
+  exit 1
+fi
 tar -xzf {remote_tar} -C /tmp
 rsync -a --delete --exclude '.env' --exclude 'client-files/cloudps-share.zip' --exclude 'client-files/chiaki-ng-share.zip' /tmp/chiaki-stack/ "$STACK/"
 mkdir -p "$STACK/session-server" "$STACK/client-files"
@@ -282,38 +301,58 @@ mkdir -p "$STACK/auto_capture"
 if [ -d /tmp/auto_capture ]; then
   rsync -a --delete --exclude '__pycache__' --exclude '.venv' --exclude 'wheels' /tmp/auto_capture/ "$STACK/auto_capture/"
 fi
+# Preserve existing .env forever (BOOKING_API_KEY, admin secrets). Seed from example only if missing.
 if [ -f /tmp/cloudps.env.bak ]; then mv /tmp/cloudps.env.bak "$STACK/.env"; fi
 if [ ! -f "$STACK/.env" ] && [ -f "$STACK/.env.example" ]; then cp "$STACK/.env.example" "$STACK/.env"; fi
 
-echo "cleaning old CloudPS/chiaki residue (containers/images; keep .env + session-data volume)..."
+echo "ensuring durable data dir $DATA (never wiped by deploy)..."
+mkdir -p "$DATA"
+# One-time migrate from legacy Docker named volumes into the bind-mount path.
+if [ ! -f "$DATA/session.db" ]; then
+  for VOL in {' '.join(LEGACY_VOLUMES)}; do
+    if docker volume inspect "$VOL" >/dev/null 2>&1; then
+      echo "Migrating durable SQLite from volume $VOL -> $DATA"
+      docker run --rm -v "$VOL":/from -v "$DATA":/to alpine:3.20 sh -c 'cp -a /from/. /to/'
+      break
+    fi
+  done
+fi
+
+echo "cleaning old CloudPS/chiaki residue (containers/images; keep .env + $DATA)..."
 for legacy in /opt/chiaki-session-server /opt/chiaki-ps5; do
   if [ -d "$legacy" ] && [ "$legacy" != "$STACK" ]; then
     (cd "$legacy" && docker compose down --remove-orphans 2>/dev/null || true)
   fi
 done
-# Tear down old + new project names (do NOT use -v — preserves SQLite).
+# Tear down old + new project names (do NOT use -v — never delete volumes).
 docker compose -p cloudps down --remove-orphans 2>/dev/null || true
 docker compose -p chiaki-ps5 down --remove-orphans 2>/dev/null || true
 docker compose -p "$NAME" down --remove-orphans 2>/dev/null || true
 for c in cloudps-session-server cloudps-client-dist cloudps-ps5-capture chiaki-session-server chiaki-client-dist chiaki-ps5-capture; do
   docker rm -f "$c" 2>/dev/null || true
 done
-# Migrate named volume from old stack if needed
-if docker volume inspect chiaki-ps5_session-data >/dev/null 2>&1; then
-  if ! docker volume inspect cloudps-session-data >/dev/null 2>&1; then
-    docker volume create cloudps-session-data >/dev/null
-    docker run --rm -v chiaki-ps5_session-data:/from -v cloudps-session-data:/to alpine:3.20 sh -c 'cp -a /from/. /to/'
-    echo "migrated volume chiaki-ps5_session-data -> cloudps-session-data"
-  fi
-fi
 docker image rm -f cloudps-session-server:latest cloudps-ps5-capture:latest chiaki-session-server:latest chiaki-ps5-capture:latest 2>/dev/null || true
 docker image prune -f >/dev/null 2>&1 || true
+# Hard safety: never volume prune / system prune --volumes
 
 cd "$STACK"
 echo "building CloudPS stack (fresh images, no cache)..."
 docker compose -p "$NAME" build --no-cache --pull session-server ps5-capture
 docker compose -p "$NAME" up -d --force-recreate --remove-orphans
 docker compose -p "$NAME" ps
+
+# Post-deploy: durable DB and booking key must still be present.
+if [ ! -f "$DATA/session.db" ]; then
+  echo "WARN: $DATA/session.db missing after recreate (fresh DB will be created on first boot)" >&2
+else
+  echo "durable DB ok: $DATA/session.db ($(wc -c < "$DATA/session.db") bytes)"
+fi
+if [ -f "$STACK/.env" ] && grep -q '^BOOKING_API_KEY=.' "$STACK/.env"; then
+  echo "BOOKING_API_KEY present in $STACK/.env (value not printed)"
+else
+  echo "WARN: BOOKING_API_KEY missing/empty in $STACK/.env — GameVault booking will 401" >&2
+fi
+
 rm -f {remote_tar}
 rm -rf /tmp/chiaki-stack /tmp/session-server /tmp/auto_capture
 """,

@@ -2,7 +2,7 @@
 
 ## Server
 
-- [x] `pytest` in `session-server/` (12 tests)
+- [x] `pytest` in `session-server/` (booking + API; 35 tests as of 2026-12-11)
 - [x] Deploy to Chromebox (`/opt/cloudps`)
 - [x] Health: `http://192.168.1.7:18080/health` → `{"status":"ok"}`
 - [x] Device register returns `system_username`

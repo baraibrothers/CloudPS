@@ -6,6 +6,7 @@ Working memory for this **CloudPS** managed-session fork. Agents must read these
 |---|---|
 | [FEATURES.md](FEATURES.md) | Append-only log of features and major workflow changes |
 | [SESSION-LOG.md](SESSION-LOG.md) | Decisions, paths, ops gotchas |
+| [09-data-isolation-and-deploy.md](09-data-isolation-and-deploy.md) | Durable `/var/lib/cloudps` + `.env` contract; booking-safe pushes |
 
 Related first-party docs (also read before development):
 

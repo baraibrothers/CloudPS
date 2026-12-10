@@ -548,6 +548,7 @@ async def approve_lease(
     lease: Lease,
     *,
     minutes: int,
+    prepaid_order_id: str | None = None,
     actor: str = "admin",
 ) -> Lease:
     """Admin accepts a pending request: re-check console online, capture PIN, hand auth key."""
@@ -608,14 +609,28 @@ async def approve_lease(
     device = db.get(Device, lease.device_id)
     hostname = lease.assigned_hostname or (device.system_username if device else "cloudps-client")
     starts = utcnow()
-    # Re-Accept of a paused session keeps banked remaining time (ignore form minutes).
+    # Re-Accept of a paused session keeps banked remaining time (ignore form minutes + prepaid).
     banked = int(lease.remaining_seconds or 0)
+    prepaid = None
     if banked > 0:
         ends = starts + timedelta(seconds=banked)
         duration_note = f"banked_seconds={banked}"
     else:
+        if prepaid_order_id:
+            from app.booking import BookingError, consume_prepaid_order, link_prepaid_on_approve
+
+            try:
+                prepaid = link_prepaid_on_approve(
+                    db, lease, prepaid_order_id, banked_resume=False
+                )
+            except BookingError as exc:
+                raise ConfigError(exc.message) from exc
+            if prepaid is not None:
+                minutes = max(1, int(prepaid.duration_minutes or minutes))
         ends = starts + timedelta(minutes=max(1, minutes))
         duration_note = f"minutes={max(1, minutes)}"
+        if prepaid is not None:
+            duration_note += f" prepaid={prepaid.id}"
 
     try:
         auth = await ts.create_auth_key(
@@ -635,6 +650,11 @@ async def approve_lease(
     lease.tailscale_auth_key_id = auth.key_id
     stash_auth_key(lease.id, auth.key)
     lease._auth_key_plaintext = auth.key  # type: ignore[attr-defined]
+
+    if prepaid is not None:
+        from app.booking import consume_prepaid_order
+
+        consume_prepaid_order(db, prepaid, lease)
 
     audit(
         db,

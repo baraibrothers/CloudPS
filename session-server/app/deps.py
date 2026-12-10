@@ -43,3 +43,22 @@ def get_current_device(
 def require_admin(request: Request) -> None:
     if not request.session.get("admin"):
         raise HTTPException(status_code=401, detail="admin login required")
+
+
+def require_booking_api_key(
+    settings: Settings = Depends(get_settings),
+    authorization: str | None = Header(default=None),
+    x_booking_key: str | None = Header(default=None, alias="X-Booking-Key"),
+) -> None:
+    from app.booking import BookingUnauthorized
+
+    expected = (settings.booking_api_key or "").strip()
+    if not expected:
+        raise BookingUnauthorized("booking API key not configured on server")
+    provided = ""
+    if x_booking_key:
+        provided = x_booking_key.strip()
+    elif authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    if not provided or provided != expected:
+        raise BookingUnauthorized("invalid booking API key")

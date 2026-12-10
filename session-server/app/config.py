@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     # ps5-capture service (ActRemoteLink wrapper) — Chromebox host port 18082
     capture_url: str = "http://192.168.1.7:18082"
     ps5_lan_host: str = "192.168.1.21"
+    # GameVault server-to-server booking API (Bearer / X-Booking-Key)
+    booking_api_key: str = ""
+    # Unredeemed prepaid orders expire after this many days (0 = never)
+    booking_order_ttl_days: int = 7
 
 
 @lru_cache

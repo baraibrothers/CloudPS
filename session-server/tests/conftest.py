@@ -15,12 +15,18 @@ os.environ["SESSION_DEFAULT_MINUTES"] = "30"
 os.environ["TAILSCALE_API_KEY"] = ""
 # Avoid hanging session grants on live Chromebox capture during unit tests
 os.environ["CAPTURE_URL"] = ""
+os.environ["BOOKING_API_KEY"] = "test-booking-key"
+os.environ["BOOKING_ORDER_TTL_DAYS"] = "7"
+os.environ["BOOKING_API_KEY"] = "test-booking-key"
+os.environ["BOOKING_ORDER_TTL_DAYS"] = "7"
 
 from app import database as dbmod
 from app.config import get_settings
 from app.console_probe import ProbeResult
 from app.main import create_app
 from app.services import get_or_create_console
+
+get_settings.cache_clear()
 
 
 @pytest.fixture()

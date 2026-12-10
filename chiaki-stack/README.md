@@ -9,8 +9,10 @@ Single Docker Compose / Portainer stack for this job:
 | `ps5-capture` | `cloudps-ps5-capture` | **18082** | ActRemoteLink auto-capture (PIN / account id) via host network |
 
 Stack / project name: **`cloudps`**  
-Remote dir: **`/opt/cloudps`**  
-Named volume: **`cloudps-session-data`** (migrated from `chiaki-ps5_session-data` on first push)
+Remote dir: **`/opt/cloudps`** (replaceable code)  
+Durable data: **`/var/lib/cloudps`** → `/data` (`session.db`: leases, prepaid booking queue, consoles, settings)  
+Secrets: **`/opt/cloudps/.env`** (never overwritten by push; includes `BOOKING_API_KEY`)  
+Legacy named volumes `cloudps-session-data` / `chiaki-ps5_session-data` migrate once into `/var/lib/cloudps` and are left unpruned.
 
 ## Deploy / update
 

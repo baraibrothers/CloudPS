@@ -1,0 +1,15 @@
+{
+    "at":  "2026-12-11T01:51:29.7156616+05:30",
+    "cloudps_base":  "https://cloudps5.knightflix.in",
+    "gamexvault_api_container_to_cloudps":  "PASS",
+    "key_loaded_in_gamexvault_api":  true,
+    "note":  "Joint E2E: gamexvault-api container used CLOUDPS_* env and successfully booked against live CloudPS",
+    "steps":  [
+                  "availability",
+                  "create",
+                  "get",
+                  "cancel",
+                  "401 BOOKING_UNAUTHORIZED"
+              ],
+    "cloudps_public":  "PASS"
+}

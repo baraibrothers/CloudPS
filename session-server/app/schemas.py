@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, PlainSerializer
 
@@ -106,6 +106,58 @@ class SessionBusy(BaseModel):
 
 class ApproveRequest(BaseModel):
     minutes: int = Field(default=60, ge=1, le=24 * 60)
+    # Optional GameVault prepaid order to link on Accept (ignored on banked resume).
+    prepaid_order_id: str | None = None
+
+
+class AvailableInParts(BaseModel):
+    hours: int = 0
+    minutes: int = 0
+    seconds: int = 0
+
+
+class KindAvailability(BaseModel):
+    kind: Literal["ps5", "ps4_pro"]
+    # Alias for GameVault clients that prefer console_kind naming
+    console_kind: Literal["ps5", "ps4_pro"] | None = None
+    free_now: bool
+    available_in_seconds: int = 0
+    available_in: AvailableInParts
+    open_order_count: int = 0
+    blocking_seconds: int = 0
+
+
+class BookingAvailabilityOut(BaseModel):
+    consoles: list[KindAvailability]
+    kinds: list[KindAvailability] | None = None
+
+
+class PrepaidOrderCreate(BaseModel):
+    external_order_id: str = Field(min_length=1, max_length=128)
+    console_kind: Literal["ps5", "ps4_pro"]
+    duration_minutes: int = Field(ge=1, le=24 * 60)
+    customer_label: str | None = None
+    amount: str | None = None
+    currency: str | None = None
+    require_free_now: bool = False
+    expires_at: datetime | None = None
+
+
+class PrepaidOrderOut(BaseModel):
+    order_id: str
+    external_order_id: str
+    redeem_code: str
+    duration_minutes: int
+    console_kind: str
+    status: str
+    queue_eta_seconds: int = 0
+    queue_position: int = 0
+    customer_label: str = ""
+    amount: str = ""
+    currency: str = ""
+    lease_id: str | None = None
+    created_at: UtcDateTime
+    expires_at: UtcDateTime | None = None
 
 
 class RegistKeysIn(BaseModel):

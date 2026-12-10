@@ -61,10 +61,15 @@ One-shot from repo root (build share zip, then push stack):
 build-and-push-chiaki.bat
 ```
 
-Remote layout: `/opt/cloudps`  
+Remote layout:
+
+- Code: `/opt/cloudps` (safe to replace)
+- Durable SQLite: `/var/lib/cloudps/session.db` (leases + prepaid GameVault booking queue — **never wiped by push**)
+- Secrets: `/opt/cloudps/.env` (create once; push never overwrites; includes `BOOKING_API_KEY`)
+
 Compose project / Portainer stack name: **`cloudps`**
 
-Re-running the push updates containers **in the same stack** (does not create a second stack). First CloudPS push migrates `chiaki-ps5_session-data` → `cloudps-session-data` when needed.
+Re-running the push updates containers **in the same stack** (does not create a second stack). First push after the bind-mount change migrates legacy named volumes (`cloudps-session-data` / `chiaki-ps5_session-data`) into `/var/lib/cloudps` when `session.db` is missing. Never `compose down -v` or volume-prune.
 
 ## 3. What other PCs download
 

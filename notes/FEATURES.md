@@ -2,6 +2,20 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-11 — Durable CloudPS data bind-mount (booking-safe deploys)
+
+- **What**: Session SQLite moves to host bind-mount `/var/lib/cloudps` → `/data` (was named volume `cloudps-session-data`). `push-chiaki-stack` migrates legacy volumes once, never overwrites `.env`, never volume-prunes; verifies `session.db` + `BOOKING_API_KEY` presence after recreate. Admin purge still skips `prepaid_orders`.
+- **Why**: Live booking API prepaid queue / leases / `BOOKING_API_KEY` must survive every stack push the same way GameXVault data does.
+- **Paths**: `chiaki-stack/docker-compose.yml`, `scripts/push-chiaki-stack.py`, `.cursor/rules/data-isolation.mdc`, `notes/09-data-isolation-and-deploy.md`.
+- **Needs**: next `push-chiaki-stack` migrates existing volume into `/var/lib/cloudps` if needed; leave legacy volumes unpruned.
+
+## 2026-12-11 — GameVault booking API (prepaid queue + Accept link)
+
+- **What**: CloudPS `/v1/booking/*` for GameVault after UPI APPROVE — availability ETA, prepaid orders (idempotent on GameVault `orders.id`), cancel-while-open, dashboard open-order list + Accept dropdown. Banked resume does not consume prepaid.
+- **Why**: GameVault owns Cloud Admin UI / rental SKUs / UPI; CloudPS owns leases + FIFO booking queue + human Accept.
+- **Paths**: `session-server/app/booking.py`, `routers/booking.py`, models `PrepaidOrder` + `Lease.prepaid_order_id`, `deps.require_booking_api_key`, dashboard Accept form; env `BOOKING_API_KEY` / `BOOKING_ORDER_TTL_DAYS`; `chiaki-stack/docker-compose.yml`; contract in `session-server/README.md`; tests `tests/test_booking.py`.
+- **Needs**: set `BOOKING_API_KEY` on Chromebox stack `.env` and share with GameVault; deploy session-server.
+
 ## 2026-12-10 — Release aborts if Chromebox SSH is down (before version bump)
 
 - **What**: `build-chiaki-share` Release preflights Chromebox SSH (LAN + Tailscale hop) **before** bumping `CHIAKI_VERSION` / building / uploading / GitHub publish. Failure → clear abort, no version change.

@@ -1,0 +1,44 @@
+---
+description: Preserve durable CloudPS session/booking data across Chromebox deploys
+alwaysApply: true
+---
+
+# CloudPS data isolation (immutable contract)
+
+**Verified intent on Chromebox:** deploying new CloudPS builds must NOT impact leases, prepaid booking orders, console configs, admin/Tailscale settings in SQLite, or secrets in `.env`. Keep this behavior static forever.
+
+Durable state survives code updates. Never treat stack source as the source of truth for session DB or API keys.
+
+## Production layout (LAN / Chromebox)
+
+- App code: `/opt/cloudps` (safe to replace each `push-chiaki-stack`)
+- Durable data: `/var/lib/cloudps` → container `/data`
+  - `session.db` — devices, leases, **prepaid_orders** (GameVault booking queue), consoles, server_settings, audit
+- Secrets/runtime env: `/opt/cloudps/.env` (create once; **never overwrite** on update)
+  - Includes `BOOKING_API_KEY`, `ADMIN_PASSWORD`, Tailscale seed keys, `PUBLIC_BASE_URL`
+
+## What deploy MAY do
+
+- Replace `/opt/cloudps` code + rebuild/retag `cloudps-session-server:latest` / `cloudps-ps5-capture:latest`
+- Recreate containers (`up --force-recreate --remove-orphans`; `compose down` **without** `-v`)
+- Prune **replaced/dangling images** and **build cache** only
+- One-time migrate from legacy named volumes `cloudps-session-data` / `chiaki-ps5_session-data` into `/var/lib/cloudps` when `session.db` is missing
+
+## What deploy must NEVER do
+
+- `docker compose down -v` / `docker volume rm` / `docker volume prune` / `docker system prune --volumes`
+- Wipe or rewrite `/var/lib/cloudps`
+- Overwrite `/opt/cloudps/.env` if it already exists
+- Upload a local `.env` or SQLite as a replacement for production
+- Truncate/re-seed prepaid booking orders or console secrets on startup
+- Delete `prepaid_orders` via admin purge (purge is devices/leases/audit only)
+
+## Related systems
+
+- GameVault (`/opt/gamexvault`, `/var/lib/gamexvault`, `/etc/gamexvault/gamexvault.env`) is a **separate** durable stack. CloudPS push must never touch those paths; GameVault updater must never touch `/opt/cloudps` or `/var/lib/cloudps`.
+- Same `BOOKING_API_KEY` value lives in CloudPS `.env` and GameVault `CLOUDPS_BOOKING_API_KEY` — change on servers manually; never commit.
+
+## Related files
+
+- `scripts/push-chiaki-stack.py`, `scripts/push-chiaki-stack.ps1`, `chiaki-stack/docker-compose.yml`
+- `chiaki-stack/.env.example`, `docs/setup/share-and-deploy.md`, `notes/09-data-isolation-and-deploy.md`

@@ -32,6 +32,14 @@ class ConsoleKind(str, enum.Enum):
     ps4_pro = "ps4_pro"
 
 
+class PrepaidOrderStatus(str, enum.Enum):
+    open = "open"
+    linked = "linked"
+    consumed = "consumed"
+    cancelled = "cancelled"
+    expired = "expired"
+
+
 class Device(Base):
     __tablename__ = "devices"
 
@@ -107,10 +115,42 @@ class Lease(Base):
     assigned_hostname: Mapped[str] = mapped_column(String(128), default="")
     tailscale_auth_key_id: Mapped[str] = mapped_column(String(128), default="")
     tailscale_node_id: Mapped[str] = mapped_column(String(128), default="")
+    # GameVault prepaid order linked on Accept (nullable).
+    prepaid_order_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prepaid_orders.id"), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     device: Mapped[Device] = relationship(back_populates="leases")
     console: Mapped[ConsoleConfig | None] = relationship(back_populates="leases")
+    prepaid_order: Mapped[PrepaidOrder | None] = relationship(
+        back_populates="leases", foreign_keys=[prepaid_order_id]
+    )
+
+
+class PrepaidOrder(Base):
+    """Prepaid CloudPS time purchased via GameVault (external_order_id = GameVault orders.id)."""
+
+    __tablename__ = "prepaid_orders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    external_order_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    console_kind: Mapped[str] = mapped_column(String(32), nullable=False, default=ConsoleKind.ps5.value)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=PrepaidOrderStatus.open.value, index=True
+    )
+    customer_label: Mapped[str] = mapped_column(String(256), default="")
+    redeem_code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True, index=True)
+    lease_id: Mapped[str | None] = mapped_column(String(36), nullable=True, default=None)
+    amount: Mapped[str] = mapped_column(String(64), default="")  # display-only
+    currency: Mapped[str] = mapped_column(String(16), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    leases: Mapped[list[Lease]] = relationship(
+        back_populates="prepaid_order", foreign_keys="Lease.prepaid_order_id"
+    )
 
 
 class AuditLog(Base):

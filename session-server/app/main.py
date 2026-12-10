@@ -5,15 +5,17 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from app.booking import BookingError, BookingUnauthorized
 from app.config import ensure_data_dir, get_settings
 from app import database as dbmod
 from app.database import init_db
-from app.routers import admin, client
+from app.routers import admin, booking, client
 from app.services import get_or_create_console, refresh_all_console_reachability, sweep_expired
 from app.tailscale import TailscaleClient
 
@@ -101,9 +103,24 @@ def create_app() -> FastAPI:
     app.add_middleware(SessionMiddleware, secret_key=settings.admin_session_secret)
     app.include_router(client.router)
     app.include_router(admin.router)
+    app.include_router(booking.router)
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.exception_handler(BookingUnauthorized)
+    async def booking_unauthorized_handler(_request: Request, exc: BookingUnauthorized):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": exc.detail, "code": "BOOKING_UNAUTHORIZED"},
+        )
+
+    @app.exception_handler(BookingError)
+    async def booking_error_handler(_request: Request, exc: BookingError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code},
+        )
 
     @app.get("/health")
     def health():

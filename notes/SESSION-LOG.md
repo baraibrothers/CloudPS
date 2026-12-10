@@ -2,6 +2,13 @@
 
 Ongoing decisions and gotchas. Newest at top. No secrets.
 
+## 2026-12-11
+
+- **Data isolation (booking-safe)**: Durable CloudPS state is `/var/lib/cloudps/session.db` (bind-mount), secrets stay in `/opt/cloudps/.env`. Push must never wipe either; same contract as GameXVault `/var/lib/gamexvault`. Legacy named volumes migrate once, never pruned.
+- **GameVault booking ownership**: CloudPS = leases + `/v1/booking/*` + dashboard Accept link; GameVault = UPI + Cloud Admin UI + rental SKUs. `external_order_id` = GameVault `orders.id` only (not payment id). Auth failures are flat 401 `BOOKING_UNAUTHORIZED` (not nested FastAPI detail).
+- **Deploy**: after shipping booking code, put `BOOKING_API_KEY` in Chromebox `/opt/cloudps` `.env` (never commit). Redeploy via `scripts/deploy-session-server.ps1` / `push-chiaki-stack.ps1`.
+- **Chromebox booking live**: `push-chiaki-stack` deployed; `BOOKING_API_KEY` set on `/opt/cloudps/.env` and session-server recreated. Live smoke: availability 200, create+cancel prepaid order OK. Local handoff copy (gitignored): `.github/booking-api-key.local.txt` — put the same value in GameVault env.
+
 ## 2026-12-10
 
 - **Release Chromebox gate**: Release mode checks Chromebox SSH first (then optional Tailscale hop); aborts before version bump/build if unreachable.

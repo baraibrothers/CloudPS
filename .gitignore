@@ -91,3 +91,5 @@ dist/last-*-locations.txt
 
 # GitHub PAT for release auto-push of Button-config/ps5cloud.json (never commit)
 .github/token.txt
+
+.github/booking-api-key.local.txt

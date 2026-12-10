@@ -110,6 +110,15 @@
             <form method="post" action="/leases/{{ p.lease_id }}/approve">
               <label>Lease minutes</label>
               <input name="minutes" type="number" min="1" max="1440" value="{{ console.default_lease_minutes }}"/>
+              <label>Prepaid order (optional)</label>
+              <select name="prepaid_order_id">
+                <option value="">— none —</option>
+                {% for o in open_prepaid_orders %}
+                  {% if o.console_kind == p.console_kind %}
+                  <option value="{{ o.id }}">{{ o.redeem_code }} · {{ o.duration_minutes }}m · {{ o.external_order_id }}{% if o.customer_label %} · {{ o.customer_label }}{% endif %}</option>
+                  {% endif %}
+                {% endfor %}
+              </select>
               <button type="submit">Accept &amp; allocate time</button>
             </form>
             {% endif %}
@@ -118,10 +127,36 @@
             </form>
           </div>
         {% endfor %}
-        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client. Resume Accept uses banked remaining time.</p>
+        <p class="muted">Accept only works if the reserved console is still online. Then PIN capture (PS5) + Tailscale auth key are handed to the client. Resume Accept uses banked remaining time. Selecting a prepaid order uses that order’s minutes and marks it consumed.</p>
       {% else %}
         <span class="pill ok">NONE</span>
         <p class="muted">No clients waiting for approval.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Open prepaid orders</h2>
+      <p class="muted">GameVault prepaid time waiting to be redeemed on Accept.</p>
+      {% if open_prepaid_orders %}
+        <table>
+          <thead>
+            <tr><th>Redeem</th><th>External</th><th>Kind</th><th>Minutes</th><th>Customer</th></tr>
+          </thead>
+          <tbody>
+          {% for o in open_prepaid_orders %}
+            <tr>
+              <td><code>{{ o.redeem_code }}</code></td>
+              <td class="muted">{{ o.external_order_id }}</td>
+              <td>{{ o.console_kind }}</td>
+              <td>{{ o.duration_minutes }}</td>
+              <td class="muted">{{ o.customer_label or '—' }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <span class="pill ok">NONE</span>
+        <p class="muted">No open prepaid orders.</p>
       {% endif %}
     </section>
 

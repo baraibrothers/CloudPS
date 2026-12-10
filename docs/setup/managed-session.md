@@ -4,7 +4,7 @@ Use this when multiple PCs share one PS5 and you want the Chromebox web server t
 
 ## Components
 
-1. **session-server** (public `https://cloudps5.knightflix.in`, LAN `192.168.1.7:18080`) — admin UI + API
+1. **session-server** (public `https://cloudps5.knightflix.in`, LAN `192.168.1.7:18080`) — admin UI + API + GameVault `/v1/booking/*` (see `session-server/README.md`; set `BOOKING_API_KEY` on Chromebox `.env`)
 2. **Tailscale** — Chromebox advertises the PS5 LAN subnet; clients join with a stored auth key
 3. **CloudPS** — `--session-server <url>` (works with or without `--opengl`)
 
@@ -27,7 +27,7 @@ Use this when multiple PCs share one PS5 and you want the Chromebox web server t
 - First launch registers a device and shows a unique `system_username` (e.g. `cloudps-a1b2c3`)
 - Session request only succeeds if a console is **online** (host IP reachable) and free; it reserves that console and creates a **pending** lease (`HTTP 202`). If the PS5 is offline → `503` (no time allocation).
 - Dashboard **Consoles** table shows live AVAILABLE / IN USE / OFFLINE (refreshed by ping).
-- Admin **Accept** (set minutes) → re-checks console online, captures PIN (PS5), hands the stored Tailscale auth key, activates the lease
+- Admin **Accept** (set minutes, or link an open prepaid GameVault order) → re-checks console online, captures PIN (PS5), hands the stored Tailscale auth key, activates the lease; banked resume does not consume a prepaid order
 - CloudPS polls until grant (`HTTP 200`), then joins Tailscale and streams (secrets **in memory only**)
 - Admin can **Deny** a pending request (no PIN / no Tailscale key)
 - Multiple consoles: kinds `ps5` / `ps4_pro` (`POST /v1/admin/consoles`); today typically one PS5
