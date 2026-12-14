@@ -133,17 +133,31 @@ void SessionServerClient::cleanupLease(bool notify_server)
 
 	if(notify_server && !lease_id_.isEmpty() && !device_token_.isEmpty() && !base_url_.isEmpty())
 	{
-		// Time left → pause (bank remaining). Time exhausted → end permanently.
+		// Pending Accept → abandon (clear Needs attention; banked time stays paused).
+		// Active + time left → pause. Time exhausted → end permanently.
 		// Must be synchronous: aboutToQuit / force-close exits before async posts finish.
-		const QString path = seconds_remaining_ > 0
-			? QStringLiteral("/v1/sessions/%1/pause").arg(lease_id_)
-			: QStringLiteral("/v1/sessions/%1/end").arg(lease_id_);
+		const bool waitingAccept = (state_ == QStringLiteral("pending"));
+		QString path;
+		bool keepBanked = false;
+		if(waitingAccept)
+		{
+			path = QStringLiteral("/v1/sessions/%1/abandon").arg(lease_id_);
+			keepBanked = seconds_remaining_ > 0;
+		}
+		else if(seconds_remaining_ > 0)
+		{
+			path = QStringLiteral("/v1/sessions/%1/pause").arg(lease_id_);
+			keepBanked = true;
+		}
+		else
+		{
+			path = QStringLiteral("/v1/sessions/%1/end").arg(lease_id_);
+		}
 		QUrl url(base_url_ + path);
 		QNetworkRequest req(url);
 		req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 		req.setRawHeader("X-Device-Token", device_token_.toUtf8());
 		req.setTransferTimeout(4000);
-		const bool pausing = seconds_remaining_ > 0;
 		QNetworkReply *reply = nam_->post(req, QByteArrayLiteral("{}"));
 		QEventLoop loop;
 		QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -151,7 +165,7 @@ void SessionServerClient::cleanupLease(bool notify_server)
 		loop.exec();
 		reply->deleteLater();
 		pending_ = Pending::None;
-		if(pausing)
+		if(keepBanked)
 		{
 			// Keep seconds_remaining_ for UI (hr/min/sec) until user reconnects.
 			setState(QStringLiteral("paused"),

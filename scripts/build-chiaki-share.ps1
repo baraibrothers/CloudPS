@@ -920,42 +920,47 @@ if (Test-Path $autoUpdateSrc) {
 Set-Content -Path (Join-Path $OutDir "version.txt") -Value $AppVersion -Encoding ASCII
 Write-Host "Package version: $AppVersion"
 
+# Optional .bat launchers live under tools/ so customers open CloudPS.exe at the root.
+$ToolsDir = Join-Path $OutDir "tools"
+New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+# Bat is in tools/; APPDIR is the package root (EXE + helper scripts).
+$batAppDirPreamble = @"
+@echo off
+setlocal
+for %%I in ("%~dp0..") do set "APPDIR=%%~fI"
+cd /d "%APPDIR%"
+"@
+
 if ($StaticSessionUrl) {
     $launcherNormal = @"
-@echo off
-setlocal
-cd /d "%~dp0"
+$batAppDirPreamble
 echo Preparing Tailscale (approve UAC if prompted)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\ensure-tailscale.ps1"
 if errorlevel 1 (
   echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
   pause
   exit /b 1
 )
-start "" "%~dp0CloudPS.exe" --session-server "$SessionServerUrl" %*
+start "" "%APPDIR%\CloudPS.exe" --session-server "$SessionServerUrl" %*
 "@
     $launcherGl = @"
-@echo off
-setlocal
-cd /d "%~dp0"
+$batAppDirPreamble
 echo Preparing Tailscale (approve UAC if prompted)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\ensure-tailscale.ps1"
 if errorlevel 1 (
   echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
   pause
   exit /b 1
 )
-start "" "%~dp0CloudPS.exe" --opengl --session-server "$SessionServerUrl" %*
+start "" "%APPDIR%\CloudPS.exe" --opengl --session-server "$SessionServerUrl" %*
 "@
     $readmeSessionLine = "Session server (static): $SessionServerUrl"
 } else {
     # Dynamic: auto-update from ps5cloud.json, then launch with resolved session URL.
     $launcherNormal = @"
-@echo off
-setlocal
-cd /d "%~dp0"
+$batAppDirPreamble
 echo Preparing Tailscale (approve UAC if prompted)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\ensure-tailscale.ps1"
 if errorlevel 1 (
   echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
   pause
@@ -964,7 +969,7 @@ if errorlevel 1 (
 echo Checking for CloudPS updates...
 set "SESSION_URL_FILE=%TEMP%\cloudps-session-url.txt"
 del /q "%SESSION_URL_FILE%" 2>nul
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0cloudps-auto-update.ps1" -AppDir "%~dp0" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\cloudps-auto-update.ps1" -AppDir "%APPDIR%" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
 if errorlevel 1 (
   echo Update/config step failed — trying launch with fallback URL.
   set "SESSION_URL=$SessionServerUrl"
@@ -974,14 +979,12 @@ if errorlevel 1 (
 del /q "%SESSION_URL_FILE%" 2>nul
 if not defined SESSION_URL set "SESSION_URL=$SessionServerUrl"
 echo Session server: %SESSION_URL%
-start "" "%~dp0CloudPS.exe" --session-server "%SESSION_URL%" %*
+start "" "%APPDIR%\CloudPS.exe" --session-server "%SESSION_URL%" %*
 "@
     $launcherGl = @"
-@echo off
-setlocal
-cd /d "%~dp0"
+$batAppDirPreamble
 echo Preparing Tailscale (approve UAC if prompted)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-tailscale.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\ensure-tailscale.ps1"
 if errorlevel 1 (
   echo Tailscale setup failed. Install from https://tailscale.com/download then retry.
   pause
@@ -990,7 +993,7 @@ if errorlevel 1 (
 echo Checking for CloudPS updates...
 set "SESSION_URL_FILE=%TEMP%\cloudps-session-url.txt"
 del /q "%SESSION_URL_FILE%" 2>nul
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0cloudps-auto-update.ps1" -AppDir "%~dp0" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%APPDIR%\cloudps-auto-update.ps1" -AppDir "%APPDIR%" -ConfigUrl "$ConfigUrl" -FallbackSessionUrl "$SessionServerUrl" -OutSessionFile "%SESSION_URL_FILE%"
 if errorlevel 1 (
   echo Update/config step failed — trying launch with fallback URL.
   set "SESSION_URL=$SessionServerUrl"
@@ -1000,7 +1003,7 @@ if errorlevel 1 (
 del /q "%SESSION_URL_FILE%" 2>nul
 if not defined SESSION_URL set "SESSION_URL=$SessionServerUrl"
 echo Session server: %SESSION_URL%
-start "" "%~dp0CloudPS.exe" --opengl --session-server "%SESSION_URL%" %*
+start "" "%APPDIR%\CloudPS.exe" --opengl --session-server "%SESSION_URL%" %*
 "@
     $readmeSessionLine = @"
 Session server + auto-update: resolved at launch from
@@ -1010,22 +1013,26 @@ Package version: $AppVersion
 "@
 }
 
-Set-Content -Path (Join-Path $OutDir "CloudPS.bat") -Value $launcherNormal -Encoding ASCII
-Set-Content -Path (Join-Path $OutDir "CloudPS-OpenGL.bat") -Value $launcherGl -Encoding ASCII
+Set-Content -Path (Join-Path $ToolsDir "CloudPS.bat") -Value $launcherNormal -Encoding ASCII
+Set-Content -Path (Join-Path $ToolsDir "CloudPS-OpenGL.bat") -Value $launcherGl -Encoding ASCII
+# Do not leave root .bat next to the EXE (customers click those instead of CloudPS.exe).
+Remove-Item -LiteralPath (Join-Path $OutDir "CloudPS.bat"), (Join-Path $OutDir "CloudPS-OpenGL.bat") -Force -ErrorAction SilentlyContinue
 
 $readme = @"
 CloudPS managed PlayStation client
 ============================
 $readmeSessionLine
 
-Launch (use the .bat, not CloudPS.exe alone):
-  CloudPS.bat           (default / Vulkan)
-  CloudPS-OpenGL.bat    (OpenGL)
+Launch:
+  CloudPS.exe           (recommended — double-click this)
 
-On first launch the .bat installs/starts Tailscale if needed (UAC may appear),
-checks ps5cloud.json for a newer package (downloads + applies, then launches),
-resolves the session server URL, then CloudPS joins with an auth key from the
-session server.
+Optional helpers (tools\ folder only):
+  tools\CloudPS.bat           (Tailscale + update script, then EXE)
+  tools\CloudPS-OpenGL.bat    (same, forces OpenGL)
+
+CloudPS.exe handles updates and the session server URL on its own.
+Use the tools\ .bat files only if you need the PowerShell helper path
+(e.g. OpenGL fallback).
 
 Edit cloudps.* / update.* in Button-config ps5cloud.json to change endpoints
 or publish a new client version without touching every PC by hand.
@@ -1208,7 +1215,7 @@ if ($IsRelease -and $sha) {
     Write-Host "  /opt/cloudps/client-files/update-manifest.json"
 } elseif ($IsTesting) {
     Write-Host ""
-    Write-Host "Testing build ready. Launch: $OutDirAbs\CloudPS.bat" -ForegroundColor Yellow
+    Write-Host "Testing build ready. Launch: $OutDirAbs\CloudPS.exe  (optional: tools\CloudPS.bat)" -ForegroundColor Yellow
     Write-Host "No Chromebox upload and no ps5cloud.json to publish."
 }
 

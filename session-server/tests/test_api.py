@@ -243,6 +243,22 @@ def test_pause_banks_time_and_rerequest_needs_admin(client: TestClient, register
     assert lease.status == LeaseStatus.pending
     assert int(lease.remaining_seconds or 0) >= 11 * 60
 
+    # CloudPS closed while waiting → abandon clears Needs attention; banked time kept
+    abandon = client.post(f"/v1/sessions/{lease_id}/abandon", headers=_auth(token))
+    assert abandon.status_code == 200, abandon.text
+    assert abandon.json()["status"] == "paused"
+    assert 11 * 60 <= abandon.json()["remaining_seconds"] <= 12 * 60
+    db.refresh(lease)
+    assert lease.status == LeaseStatus.paused
+    assert int(lease.remaining_seconds or 0) >= 11 * 60
+    page = client.get("/")
+    assert b"Accept &amp; resume banked time" not in page.content
+
+    # Re-open CloudPS → pending again
+    rereq2 = client.post("/v1/sessions/request", headers=_auth(token))
+    assert rereq2.status_code == 202, rereq2.text
+    assert rereq2.json()["resume"] is True
+
     # Accept resumes banked time (form minutes ignored when banked)
     appr = client.post(f"/v1/admin/leases/{lease_id}/approve", json={"minutes": 99})
     assert appr.status_code == 200, appr.text
@@ -257,6 +273,35 @@ def test_pause_banks_time_and_rerequest_needs_admin(client: TestClient, register
     assert lease.status == LeaseStatus.active
     assert seconds_remaining(lease.ends_at) <= 12 * 60
     assert seconds_remaining(lease.ends_at) >= 11 * 60
+
+
+def test_sweeper_abandons_stale_pending_resume(client: TestClient, registered_device: dict, db: Session):
+    """If CloudPS dies without abandon, sweeper clears Needs attention and keeps banked time."""
+    import asyncio
+    from datetime import timedelta
+
+    from app.config import get_settings
+    from app.services import sweep_expired, utcnow
+    from app.tailscale import TailscaleClient
+
+    token = registered_device["token"]
+    granted = _request_and_approve(client, token, minutes=20)
+    lease_id = granted["lease_id"]
+    assert client.post(f"/v1/sessions/{lease_id}/pause", headers=_auth(token)).status_code == 200
+    assert client.post("/v1/sessions/request", headers=_auth(token)).status_code == 202
+
+    lease = db.get(Lease, lease_id)
+    assert lease.status == LeaseStatus.pending
+    banked = int(lease.remaining_seconds or 0)
+    assert banked > 0
+    lease.last_heartbeat_at = utcnow() - timedelta(seconds=get_settings().pending_abandon_grace_sec + 5)
+    db.commit()
+
+    n = asyncio.run(sweep_expired(db, TailscaleClient(get_settings()), get_settings()))
+    assert n >= 1
+    db.refresh(lease)
+    assert lease.status == LeaseStatus.paused
+    assert int(lease.remaining_seconds or 0) == banked
 
 
 def test_admin_set_remaining_active(client: TestClient, registered_device: dict):

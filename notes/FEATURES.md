@@ -2,6 +2,20 @@
 
 Append new entries at the top. Do not put secrets here.
 
+## 2026-12-14 — Package .bat launchers under tools/
+
+- **What**: Next `build-chiaki-share` puts `CloudPS.bat` / `CloudPS-OpenGL.bat` in `tools\` (not next to `CloudPS.exe`). Launchers resolve `APPDIR` to the package root. Packaged README + setup docs tell customers to open the EXE.
+- **Why**: Users were launching the root `.bat` instead of `CloudPS.exe`.
+- **Paths**: `scripts/build-chiaki-share.ps1`; `docs/setup/{cloudps-auto-update,share-and-deploy,managed-session}.md`.
+- **Needs**: next client package/build (no session-server change).
+
+## 2026-12-14 — Clear Needs attention when CloudPS is closed
+
+- **What**: Leaving while waiting for Accept (`pending` / RESUME) abandons the prompt: banked time → `paused` (progress kept); fresh pending → revoked. Client calls `POST /v1/sessions/{id}/abandon` on quit; sweeper does the same if polls stop (`pending_abandon_grace_sec`, default 90s). Re-open CloudPS to request Accept again.
+- **Why**: Accept does nothing if the customer app is closed; the card should not stay in Needs attention.
+- **Paths**: `session-server` `abandon_pending_lease`, client `/abandon` + `/pause` on pending, `sweep_expired`; `gui/src/sessionserverclient.cpp` cleanupLease.
+- **Needs**: redeploy session-server; rebuild CloudPS for immediate abandon on quit (sweeper covers old clients).
+
 ## 2026-12-11 — Booking API: customer session phase + live time left
 
 - **What**: `/v1/booking/orders*` responses now include additive, read-only `phase` (`queued|live|paused|reconnecting|completed|ended|cancelled|expired`), `seconds_remaining`, `server_time`, and a `session` object (`lease_id`, `lease_status`, `started_at`, `ends_at`, `finished_at`, `seconds_remaining`, `last_heartbeat_at`). `GET /v1/booking/orders?ids=a,b,c` batch-filters by `external_order_id` (max 200).

@@ -2,6 +2,11 @@
 
 Ongoing decisions and gotchas. Newest at top. No secrets.
 
+## 2026-12-14
+
+- Packaged `.bat` launchers move to `tools\` from next `build-chiaki-share` so customers open `CloudPS.exe` at the zip root.
+- Stuck **Needs attention / RESUME** when CloudPS is closed: Accept is useless without a waiting client. Fix: `abandon` → paused (banked kept) or revoke; sweeper after 90s without polls. Redeploy session-server to clear live stuck cards.
+
 ## 2026-12-11 (pause rejoin hold)
 - Customer-reported: PS5 showed In use / Session live with nobody on it. Chromebox check: only an open, never-started prepaid order (queue wait) + admin 'purge session data' had deleted the lease; nothing was running. Deployed server predated the booking `phase` API (needs push-chiaki-stack).
 - Added 2-minute rejoin hold: `PAUSE_REJOIN_GRACE_SEC` (default 120). `services.paused_hold_remaining` / `console_busy_lease` / `blocking_lease` treat a paused lease as holding its console only inside the window (owner ignored for own reconnect). After it lapses the console is free for anyone; banked time is kept.

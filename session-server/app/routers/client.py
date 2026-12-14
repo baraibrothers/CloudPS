@@ -25,6 +25,7 @@ from app.services import (
     ConfigError,
     NoConsoleAvailableError,
     NotFoundError,
+    abandon_pending_lease,
     audit,
     blocking_lease,
     end_lease,
@@ -305,9 +306,46 @@ async def sessions_pause(
             "status": lease.status.value,
             "remaining_seconds": int(lease.remaining_seconds or 0),
         }
+    # Waiting for Accept then closed CloudPS — drop Needs attention; keep banked time.
+    if lease.status == LeaseStatus.pending:
+        await abandon_pending_lease(db, lease, actor=device.system_username)
+        return {
+            "ok": True,
+            "lease_id": lease_id,
+            "status": lease.status.value,
+            "remaining_seconds": int(lease.remaining_seconds or 0),
+        }
     if lease.status != LeaseStatus.active:
         raise HTTPException(status_code=409, detail="lease not active")
     await pause_lease(db, ts, lease, actor=device.system_username)
+    return {
+        "ok": True,
+        "lease_id": lease_id,
+        "status": lease.status.value,
+        "remaining_seconds": int(lease.remaining_seconds or 0),
+    }
+
+
+@router.post("/sessions/{lease_id}/abandon")
+async def sessions_abandon(
+    lease_id: str,
+    db: Session = Depends(get_db),
+    device: Device = Depends(get_current_device),
+):
+    """Explicit: leave the Accept queue (CloudPS closed). Banked time stays paused."""
+    lease = db.get(Lease, lease_id)
+    if not lease or lease.device_id != device.id:
+        raise HTTPException(status_code=404, detail="lease not found")
+    if lease.status == LeaseStatus.paused:
+        return {
+            "ok": True,
+            "lease_id": lease_id,
+            "status": lease.status.value,
+            "remaining_seconds": int(lease.remaining_seconds or 0),
+        }
+    if lease.status != LeaseStatus.pending:
+        raise HTTPException(status_code=409, detail="lease is not pending")
+    await abandon_pending_lease(db, lease, actor=device.system_username)
     return {
         "ok": True,
         "lease_id": lease_id,

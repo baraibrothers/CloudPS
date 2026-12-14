@@ -16,11 +16,10 @@ Use this when multiple PCs share one PS5 and you want the Chromebox web server t
 4. **PS5 console config**: host / `rp_regist_key` / morning (`rp_key`) / PIN / default lease minutes
 5. **Tailscale (for CloudPS clients)**: paste a Tailscale **auth key** (`tskey-auth-…`) — prefer **reusable + ephemeral + preauthorized** (tag optional). Set Mode = Real. Set **Public base URL** to `https://cloudps5.knightflix.in`.  
    No API access token (`tskey-api-…`) is required for clients to join. You can also seed `TAILSCALE_AUTH_KEY` in `/opt/cloudps/.env`; the dashboard **overrides** `.env` when saved.
-6. On each client PC: run `CloudPS.bat` (not bare `CloudPS.exe`). The launcher fetches  
-   `chiaki.sessionServerUrl` from the shared Knightflix config  
-   [`Button.json`](https://raw.githubusercontent.com/baraibrothers/Button-config/refs/heads/main/Button.json)  
-   (fallback `https://cloudps5.knightflix.in`), installs/starts Tailscale, then joins with the  
-   **auth key** the server hands out on grant. Change the session URL in that JSON without rebuilding the client.
+6. On each client PC: run **`CloudPS.exe`**. It reads `ps5cloud.json` for updates +  
+   `cloudps.sessionServerUrl` (fallback `https://cloudps5.knightflix.in`), then joins with the  
+   **auth key** the server hands out on grant. Optional PowerShell helpers are under `tools\`  
+   (not next to the EXE). Change endpoints in that JSON without rebuilding the client.
 
 ## Behaviour
 

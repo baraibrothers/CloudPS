@@ -40,7 +40,7 @@ scripts\build-chiaki-share.bat -PackageOnly
 
 Outputs:
 
-- `dist\CloudPS-Win\` — portable folder with `CloudPS.bat` / `CloudPS-OpenGL.bat`
+- `dist\CloudPS-Win\` — portable folder; launch `CloudPS.exe` (optional helpers in `tools\CloudPS.bat` / `tools\CloudPS-OpenGL.bat`)
 - `chiaki-stack\client-files\cloudps-share.zip` — uploaded with the stack for others to download
 
 ## 2. Push stack to Chromebox (same stack every time)
@@ -73,4 +73,4 @@ Re-running the push updates containers **in the same stack** (does not create a 
 
 ## 3. What other PCs download
 
-Open **http://192.168.1.7:18081/** (or `https://cloudps5.knightflix.in/download/`) → download zip → run `CloudPS.bat` or `CloudPS-OpenGL.bat`.
+Open **http://192.168.1.7:18081/** (or `https://cloudps5.knightflix.in/download/`) → download zip → run **`CloudPS.exe`**. OpenGL / PowerShell helper path: `tools\CloudPS-OpenGL.bat`.

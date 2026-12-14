@@ -10,7 +10,7 @@ Customers normally double-click **`CloudPS.exe`**. On startup the EXE:
 4. If newer: downloads `packageUrl`, checks `packageSizeBytes` when set, verifies `packageSha256`, extracts over the install folder (Windows rename-replace for the running EXE/DLLs), writes `version.txt`, shows “App updated. Click OK to launch.”, then relaunches with `--skip-update` and exits.
 5. If already current (or update skipped): continues into the app and ensures a session-server URL is set (from JSON, or `https://cloudps5.knightflix.in`).
 
-`CloudPS.bat` still works (runs `cloudps-auto-update.ps1` then starts the EXE) but is **optional** for customers.
+Optional helpers live under `tools\` (`CloudPS.bat` / `CloudPS-OpenGL.bat`) so customers are not tempted to launch a `.bat` instead of `CloudPS.exe`. Those bats still run `cloudps-auto-update.ps1` then start the EXE.
 
 Skip flags: `--skip-update` or env `CLOUDPS_SKIP_UPDATE=1`.
 

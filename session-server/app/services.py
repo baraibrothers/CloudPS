@@ -530,6 +530,10 @@ async def request_session(
         .order_by(Lease.created_at.desc())
     )
     if mine_pending:
+        # Client is still waiting on Accept — keep pending "alive" for the abandon sweeper.
+        mine_pending.last_heartbeat_at = utcnow()
+        db.commit()
+        db.refresh(mine_pending)
         return mine_pending
 
     mine_paused = paused_lease_for_device(db, device.id)
@@ -548,6 +552,7 @@ async def request_session(
         mine_paused.assigned_hostname = device.system_username
         # Keep remaining_seconds banked; placeholder ends_at until Accept.
         mine_paused.ends_at = utcnow() + timedelta(seconds=int(mine_paused.remaining_seconds or 0) or 60)
+        mine_paused.last_heartbeat_at = utcnow()
         audit(
             db,
             "lease_rerequest",
@@ -579,6 +584,7 @@ async def request_session(
         starts_at=starts,
         ends_at=ends,
         assigned_hostname=device.system_username,
+        last_heartbeat_at=starts,
     )
     db.add(lease)
     audit(
@@ -587,6 +593,41 @@ async def request_session(
         f"lease={lease.id} device={device.system_username} console={console.id}:{console.nickname}",
         actor=device.system_username,
     )
+    db.commit()
+    db.refresh(lease)
+    return lease
+
+
+async def abandon_pending_lease(
+    db: Session,
+    lease: Lease,
+    *,
+    actor: str = "system",
+) -> Lease:
+    """Client left while waiting for Accept — clear Needs attention; keep banked time.
+
+    Resume pending (remaining_seconds > 0) → paused.
+    Fresh pending (no banked time) → revoked (same as cancel).
+    """
+    if lease.status != LeaseStatus.pending:
+        return lease
+    banked = int(lease.remaining_seconds or 0)
+    take_auth_key(lease.id)
+    if banked > 0:
+        lease.status = LeaseStatus.paused
+        lease.ends_at = utcnow()
+        audit(
+            db,
+            "lease_pending_abandoned",
+            f"lease={lease.id} remaining_seconds={banked} → paused",
+            actor=actor,
+        )
+        db.commit()
+        db.refresh(lease)
+        return lease
+    lease.status = LeaseStatus.revoked
+    lease.remaining_seconds = 0
+    audit(db, "lease_pending_abandoned", f"lease={lease.id} → revoked", actor=actor)
     db.commit()
     db.refresh(lease)
     return lease
@@ -969,8 +1010,19 @@ async def set_lease_remaining(
 async def sweep_expired(db: Session, ts: TailscaleClient, settings: Settings) -> int:
     now = utcnow()
     grace = timedelta(seconds=settings.heartbeat_grace_sec)
-    leases = db.scalars(select(Lease).where(Lease.status == LeaseStatus.active)).all()
+    pending_grace = timedelta(
+        seconds=max(30, int(getattr(settings, "pending_abandon_grace_sec", 90) or 90))
+    )
     count = 0
+
+    # Abandoned Accept prompts: CloudPS closed / stopped polling while pending.
+    for lease in db.scalars(select(Lease).where(Lease.status == LeaseStatus.pending)).all():
+        last = _as_utc(lease.last_heartbeat_at) if lease.last_heartbeat_at else _as_utc(lease.created_at)
+        if (now - last) > pending_grace:
+            await abandon_pending_lease(db, lease, actor="sweeper")
+            count += 1
+
+    leases = db.scalars(select(Lease).where(Lease.status == LeaseStatus.active)).all()
     for lease in leases:
         expired_by_time = _as_utc(lease.ends_at) <= now
         stale_heartbeat = False
